@@ -1,0 +1,16 @@
+# Audio files (too large for GitHub)
+clips/*.mp3
+
+# OS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OpenCode
+.opencode/
+
+# Environment
+.env

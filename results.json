@@ -1,0 +1,134 @@
+[
+  {
+    "model": "qwen3.7-plus",
+    "prompt_tokens": 102,
+    "completion_tokens": 800,
+    "total_tokens": 902,
+    "latency_s": 16.48,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 631,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return values appearing more than once, or\u2026"
+  },
+  {
+    "model": "qwen3.7-max",
+    "prompt_tokens": 102,
+    "completion_tokens": 1533,
+    "total_tokens": 1635,
+    "latency_s": 24.59,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 604,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Find duplicates in order of their second o\u2026"
+  },
+  {
+    "model": "qwen3.6-plus",
+    "prompt_tokens": 102,
+    "completion_tokens": 4126,
+    "total_tokens": 4228,
+    "latency_s": 76.38,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 581,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return duplicate values in the order their\u2026"
+  },
+  {
+    "model": "qwen3.6-flash",
+    "prompt_tokens": 102,
+    "completion_tokens": 2932,
+    "total_tokens": 3034,
+    "latency_s": 24.58,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 574,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Returns duplicate values in the order of t\u2026"
+  },
+  {
+    "model": "deepseek-v4-pro",
+    "prompt_tokens": 99,
+    "completion_tokens": 638,
+    "total_tokens": 737,
+    "latency_s": 23.5,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 642,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return elements appearing more than once, \u2026"
+  },
+  {
+    "model": "deepseek-v4-flash",
+    "prompt_tokens": 99,
+    "completion_tokens": 629,
+    "total_tokens": 728,
+    "latency_s": 6.96,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 580,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Returns values appearing more than once, i\u2026"
+  },
+  {
+    "model": "deepseek-v3.2",
+    "prompt_tokens": 99,
+    "completion_tokens": 168,
+    "total_tokens": 267,
+    "latency_s": 4.57,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 548,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return duplicates in order of their second\u2026"
+  },
+  {
+    "model": "glm-5.1",
+    "prompt_tokens": 97,
+    "completion_tokens": 2483,
+    "total_tokens": 2580,
+    "latency_s": 43.29,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 547,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return values appearing more than once, or\u2026"
+  },
+  {
+    "model": "glm-5",
+    "prompt_tokens": 97,
+    "completion_tokens": 3276,
+    "total_tokens": 3373,
+    "latency_s": 72.37,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 562,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return values appearing more than once in \u2026"
+  },
+  {
+    "model": "MiniMax-M2.5",
+    "prompt_tokens": 130,
+    "completion_tokens": 1056,
+    "total_tokens": 1186,
+    "latency_s": 31.67,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 630,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return values appearing more than once in \u2026"
+  },
+  {
+    "model": "kimi-k2.6",
+    "prompt_tokens": 101,
+    "completion_tokens": 173,
+    "total_tokens": 274,
+    "latency_s": 6.42,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 532,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return values appearing more than once, in\u2026"
+  },
+  {
+    "model": "kimi-k2.5",
+    "prompt_tokens": 101,
+    "completion_tokens": 179,
+    "total_tokens": 280,
+    "latency_s": 6.51,
+    "http_status": 200,
+    "error": null,
+    "output_chars": 566,
+    "output_preview": "def find_duplicates(nums: list[int]) -> list[int]:     \"\"\"Return values appearing more than once, or\u2026"
+  }
+]

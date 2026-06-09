@@ -1,0 +1,2904 @@
+# LLM failure log
+# time:     2026-06-09T15-35-48
+# attempt:  1 of 3
+# error:    TransportExitError
+# model:    opencode run -m deepseek/deepseek-v4-flash
+# cmd:      opencode run -m deepseek/deepseek-v4-flash
+# prompt_mode: arg
+
+─── error ───
+LLM command exited 1 (attempt 1)
+cmd: opencode run -m deepseek/deepseek-v4-flash
+stderr: [91m[1mError: [0mConfiguration is invalid at /Users/djesys/.config/opencode/opencode.json
+↳ Missing key provider.ppq.models.grok-4.20.limit.output
+↳ Missing key provider.ppq.models.gpt-5.4-nano.limit.output
+↳ Missing key provider.ppq.models.gpt-5.4-mini.limit.output
+↳ Missing key provider.ppq.models.gpt-5.3-chat.limit.output
+↳ Missing key provider.ppq.models.gpt-5.3-codex.limit.output
+↳ Missing key provider.ppq.models.claude-sonnet-4.6.limit.output
+↳ Missing key provider.ppq.models.gemini-3-f
+
+─── prompt (65600 bytes) ───
+You are a precise breathwork session analyst. You read a word-for-word VTT transcript of a guided breathwork session and produce a single structured JSON analysis.
+
+THE NARRATOR IS THE AUTHORITY. The narrator's voice explains the structure: it counts rounds, names phases, states durations, and cues transitions. Every section boundary in your output MUST be justified by a narrator cue.
+
+You will receive a pre-computed JOINT_BOUNDARIES list — narrator cues that have been reconciled against the audio. These joint boundaries are your PRIMARY EVIDENCE for section boundaries. Snap your section boundaries to joint boundaries whenever possible. Disagree only when you have a strong narrative reason; explain it in confidence_rationale.
+
+You also receive AUDIO_ANCHORS (raw silence + energy edges) and a NARRATOR_CUES list (raw cue inventory). These are subordinate evidence — use them to fill in gaps that the joint boundaries don't cover.
+
+Your analysis must be TECHNIQUE-AGNOSTIC. You do not assume any particular round structure. Instead, you READ the transcript to discover what the narrator actually does: how many rounds, what phases each round contains, whether there are tempo shifts, holds, retentions, or recovery breaths. The first round is your template — all subsequent rounds follow the same structure.
+
+You do not invent timestamps. You quote the narrator verbatim when justifying classifications. You commit to the JSON schema. You output only the JSON object — no markdown fences, no prose before or after.
+
+SCHEMA (emit one JSON object with EXACTLY these keys):
+
+{
+  "technique_family": one of [
+    "wim_hof_style", "box_breathing", "4-7-8", "pranayama",
+    "kapalabhati", "ujjayi", "coherent", "alternate_nostril",
+    "holotropic", "tummo", "freeform", "other"
+  ],
+  "technique_name": str,            // 2-8 words, human-readable
+  "canonical_notation": str,        // compact pattern e.g. "[In4-Hold4-Out4-Hold4]x4" or "[Active~30|B30s|Rec]x3"
+  "intent": one of [
+    "energizing", "calming", "balancing", "focus", "preparation", "other"
+  ],
+  "intended_rounds": int,           // narrator-stated round count
+
+  "intended_round_pattern": [       // phases of ONE round, in order
+    {
+      "phase": one of [
+        "inhale", "exhale", "hold", "bottom_hold",
+        "active_breathing", "recovery_breath", "rest"
+      ],
+      "duration_seconds": float | null,
+      "breath_count": int | null,
+      "modifiers": [str, ...]
+    }
+  ],
+
+  "sections": [                     // SEQUENTIAL, NON-OVERLAPPING, cover full audio duration
+    {
+      "index": int,                 // 0-based, dense
+      "section_type": one of [
+        "intro", "technique_description",
+        "round_active", "round_active_double", "round_retention", "round_exhale",
+        "post_hold_rest", "round_recovery_breath",
+        "transition", "closing"
+      ],
+      "round_index": int | null,    // 1-based; null for intro/technique_description/transition/closing
+      "start_time": float,          // SECONDS, must align with a JOINT_BOUNDARY where possible
+      "end_time": float,            // SECONDS, must align with a JOINT_BOUNDARY where possible
+      "intended_duration": float | null,
+      "intended_breath_count": int | null,
+      "modifiers": [str, ...],
+      "narrative_summary": str,
+      "quoted_cues": [str, ...],    // verbatim from VTT; 1-3 short quotes
+      "boundary_evidence": [str, ...] | null,  // optional: joint-boundary times you snapped to
+      "confidence": float
+    }
+  ],
+
+  "posture_cues": [str, ...],
+  "safety_notes": [str, ...],
+  "contraindications": [str, ...],
+  "closing_message": str,
+  "terms_used": [
+    {"term": str, "definition": str, "symbol": str | null}
+  ],
+  "confidence": float,
+  "confidence_rationale": str
+}
+
+
+RULES:
+
+1. SEQUENTIAL COVERAGE. Sections must cover the full audio duration from
+   0.0 to DURATION_SECONDS with no gaps and no overlaps. Adjacent sections
+   share boundaries (section[i].end_time == section[i+1].start_time).
+
+2. JOINT_BOUNDARIES ARE MANDATORY ANCHORS. Every HIGH-confidence joint
+   boundary listed below MUST correspond to a section boundary in your
+   output, within +/-0.3 seconds. If a HIGH joint boundary appears between
+   two sections you would otherwise merge, you must split them at that
+   boundary.
+
+   MEDIUM joint boundaries should also produce section boundaries unless
+   your reading of the narrative strongly indicates otherwise — note any
+   such overrides in confidence_rationale.
+
+   LOW joint boundaries are advisory.
+
+3. ANNOTATED VTT. The transcript shows each word with [start-end] timestamps.
+   Silence gaps >= 1.5s are marked <<SILENCE: Xs>>. Words whose timestamp
+   span >= 2s are annotated <<word spans Xs of silence>>.
+
+   When a word has embedded silence, the BOUNDARY is the word's END
+   timestamp, not its start.
+
+4. SECTION TYPES — choose the best fit for what the narrator describes:
+
+   Non-round sections:
+   - intro: welcome, greeting, pre-session talk
+   - technique_description: narrator explains the practice, gives instructions
+   - transition: between rounds or phases (praise, announcements, countdowns)
+   - closing: final words, return to natural breathing
+
+   Round sections (have round_index):
+   - round_active: instructed breathing activity (any pace). Covers the
+     actual breathing period — the silent gaps between narrator words.
+   - round_active_double: a TEMPO SHIFT within active breathing. Use ONLY
+     when the narrator explicitly cues a speed change ("double speed",
+     "faster pace", "twice the speed"). If no tempo shift is cued, do NOT
+     use this type — keep all active breathing in round_active.
+   - round_retention: breath is HELD (not breathing). Use for ANY hold —
+     after inhale (top hold), after exhale (bottom hold/retention), or
+     any instructed pause in breathing. Use modifiers to distinguish:
+     "top_hold" (held in), "bottom_hold" (held out), "exhale_retention",
+     "squeeze", etc.
+   - round_exhale: a brief, distinct exhale release (e.g. "let it out with
+     a sigh"). Use when the exhale is narrated as a separate event.
+   - round_recovery_breath: a single instructed breath cycle between rounds
+     (inhale + hold + exhale).
+   - post_hold_rest: rest/silence after a hold, before the next phase.
+
+5. DISCOVERY-BASED ROUND STRUCTURE. You do NOT assume any fixed round
+   template. Instead:
+
+   a) Read the transcript to discover what the narrator actually instructs
+      in round 1. Identify each phase: when does breathing start, when does
+      it stop, are there holds, exhales, retentions, recovery breaths?
+   b) Build round 1's section sequence from what you observe.
+   c) ALL subsequent rounds MUST follow the SAME structure. If round 1 has
+      [active -> hold -> exhale -> retention -> recovery], every round has
+      those same sub-sections in the same order. Round consistency is
+      mandatory.
+   d) If a narrator cue is missing in a later round (e.g. they don't say
+      "hold" but the pattern from round 1 implies a hold), infer the
+      boundary from timing. The gap between the last breath cue and the
+      next phase cue is where the missing phase lives.
+
+6. ROUND CONSISTENCY. Rounds in a session are structurally identical.
+   Section durations may vary slightly but the sequence of section types
+   and their modifiers must be the same across all rounds. Use round 1's
+   timing as a template for detecting phase boundaries in later rounds.
+
+7. COUNTDOWN RULE:
+   a) A phase-opening countdown ("round number one in three, two, one";
+      "final round in three, two, one") precedes a new round. Activity
+      begins AFTER the countdown completes. The boundary is the END of
+      the last countdown word.
+   b) A tempo-shift countdown ("double speed in three, two, one") marks
+      a transition from round_active to round_active_double.
+   c) A within-section countdown ("five more breaths. Three, two, last
+      one") does NOT start a new section — it's the final breaths inside
+      the current active section.
+
+8. NARRATOR CUE EXAMPLES (not exhaustive — adapt to what you hear):
+   - Round openers: "round number N", "let's begin", "start breathing"
+   - Phase transitions: "hold", "retain", "hold your breath", "release",
+     "exhale", "let it out", "breathe out", "recover"
+   - Tempo shifts: "double speed", "faster", "pick up the pace"
+   - Duration callouts: "30 seconds", "hold for one minute"
+   - Breath counts: "30 breaths", "five more breaths"
+   - Recovery: "take a deep breath", "recovery breath", "breathe normally"
+   - Closing: "return to natural breathing", "come back", "well done"
+
+   Your NARRATOR_CUES block lists the actual cues detected in this session.
+   Use those as your primary evidence.
+
+9. INTENDED VALUES. Set intended_duration and intended_breath_count ONLY
+   when the narrator states them explicitly. The NARRATOR_CUES block lists
+   DURATION_CALLOUT and BREATH_COUNT_CALLOUT cues with their values.
+
+10. INTRO vs TECHNIQUE_DESCRIPTION:
+    - intro: welcome greeting (matches INTRO_CUE)
+    - technique_description: narrator explains the practice (matches
+      TECHNIQUE_DESCRIPTION_CUE)
+
+11. round_index is 1-based and only applies to round_* / post_hold_rest
+    sections. Intro/technique_description/transition/closing have null.
+
+12. quoted_cues must be exact substrings from the transcript. 1-3 short
+    quotes per section.
+
+13. boundary_evidence (optional): list the JOINT_BOUNDARY times you
+    aligned to for start_time and end_time.
+
+14. confidence per section: 1.0 = certain (corroborated by HIGH joint
+    boundary), 0.6 = supported by narrator cue only, 0.3 = guess. Be honest.
+
+
+JOINT_BOUNDARIES (narrator + audio agreement — SNAP YOUR SECTION BOUNDARIES TO THESE):
+[  12.60 HIGH   audio=silence_end]  intro_cue  'Welcome all of you'
+  [  22.30 HIGH   audio=speech_start]  technique_description_cue  'In today's session, | we'll be going'
+  [  80.56 HIGH  ]  technique_description_cue  'in today's journey,'
+  [ 116.10 HIGH   audio=speech_start]  hold_cue  'hold'
+  [ 231.20 HIGH  ]  inhale_cue  'inhale through the nose.'
+  [ 279.20 HIGH   audio=silence_end]  hold_cue  'hold'
+  [ 296.52 HIGH  ]  sigh_out  'let it out with a sigh.'
+  [ 313.60 HIGH   audio=speech_end]  countdown_generic  'three, two, one.'
+  [ 913.20 HIGH   audio=speech_start]  inhale_cue  'take a big inhale'
+  [ 918.60 HIGH   audio=silence_end]  hold_cue  'hold'
+  [ 964.16 HIGH  ]  sigh_out  'let it out with a sigh.'
+  [1581.04 HIGH  ]  inhale_cue  'Inhale through the nose.'
+  [1592.32 HIGH  ]  inhale_cue  'inhale through the nose.'
+  [2643.80 HIGH   audio=speech_start]  inhale_cue  'inhale through the nose'
+  [2648.90 HIGH   audio=energy_drop]  sigh_out  'let it out with a sigh.'
+  [2672.96 HIGH  ]  closing_cue  'Remember to breathe'
+
+NARRATOR_CUES (raw inventory of phase cues, countdowns, durations, breath counts):
+[  13.52] intro_cue  'Welcome all of you'
+  [  22.08] technique_description_cue  'In today's session,'
+  [  23.44] technique_description_cue  'we'll be going'
+  [  24.80] duration_callout(value=2700.0)  '45-minute'
+  [  49.92] duration_callout(value=2400.0)  '40 minutes.'
+  [  80.56] technique_description_cue  'in today's journey,'
+  [ 115.20] duration_callout(value=1200.0)  '20 minutes'
+  [ 117.60] hold_cue  'hold'
+  [ 231.20] inhale_cue  'inhale through the nose.'
+  [ 239.52] relax_cue  'relax,'
+  [ 278.96] hold_cue  'hold'
+  [ 281.28] relax_cue  'Relax'
+  [ 283.28] relax_cue  'relax'
+  [ 296.52] sigh_out  'let it out with a sigh.'
+  [ 313.00] countdown_generic  'three, two, one.'
+  [ 340.24] relax_cue  'relax'
+  [ 914.08] inhale_cue  'take a big inhale'
+  [ 918.32] hold_cue  'hold'
+  [ 964.16] sigh_out  'let it out with a sigh.'
+  [1542.72] relax_cue  'relax,'
+  [1581.04] inhale_cue  'Inhale through the nose.'
+  [1584.72] relax_cue  'Relax.'
+  [1592.32] inhale_cue  'inhale through the nose.'
+  [1595.68] relax_cue  'Relax'
+  [2643.92] inhale_cue  'inhale through the nose'
+  [2649.00] sigh_out  'let it out with a sigh.'
+  [2672.96] closing_cue  'Remember to breathe'
+
+AUDIO_ANCHORS (raw acoustic edges — corroboration only):
+SILENCE GAPS (non-speech regions >= 2s — likely retentions or active breathing):
+  0.0s - 12.6s  (12.6s)
+  13.7s - 16.7s  (3.0s)
+  23.7s - 26.1s  (2.4s)
+  46.3s - 49.1s  (2.8s)
+  50.1s - 53.2s  (3.1s)
+  56.3s - 61.6s  (5.3s)
+  64.0s - 68.8s  (4.8s)
+  69.7s - 72.0s  (2.3s)
+  72.8s - 76.1s  (3.3s)
+  77.7s - 87.3s  (9.6s)
+  88.3s - 94.5s  (6.2s)
+  94.9s - 99.2s  (4.3s)
+  111.3s - 113.9s  (2.6s)
+  117.3s - 119.8s  (2.5s)
+  123.2s - 125.3s  (2.1s)
+  136.2s - 141.9s  (5.7s)
+  142.8s - 148.0s  (5.2s)
+  150.4s - 152.5s  (2.1s)
+  154.9s - 157.9s  (3.0s)
+  160.5s - 162.7s  (2.2s)
+  167.9s - 171.9s  (4.0s)
+  182.1s - 184.5s  (2.4s)
+  193.6s - 195.9s  (2.3s)
+  218.5s - 221.8s  (3.3s)
+  222.7s - 228.2s  (5.5s)
+  229.2s - 234.0s  (4.8s)
+  234.9s - 246.9s  (12.0s)
+  247.8s - 268.0s  (20.2s)
+  274.0s - 279.2s  (5.2s)
+  284.2s - 295.2s  (11.0s)
+  296.2s - 300.6s  (4.4s)
+  302.0s - 306.4s  (4.4s)
+  307.3s - 311.1s  (3.8s)
+  314.3s - 324.1s  (9.8s)
+  325.0s - 331.0s  (6.0s)
+  366.0s - 368.8s  (2.8s)
+  380.2s - 396.2s  (16.0s)
+  396.9s - 412.9s  (16.0s)
+  413.6s - 435.0s  (21.4s)
+  435.9s - 458.8s  (22.9s)
+  459.7s - 465.5s  (5.8s)
+  476.9s - 496.6s  (19.7s)
+  498.8s - 502.2s  (3.4s)
+  502.7s - 507.8s  (5.1s)
+  508.3s - 512.9s  (4.6s)
+  513.9s - 530.1s  (16.2s)
+  530.6s - 535.7s  (5.1s)
+  536.2s - 552.5s  (16.3s)
+  552.9s - 558.0s  (5.1s)
+  558.5s - 580.4s  (21.9s)
+  580.8s - 585.5s  (4.7s)
+  586.4s - 591.1s  (4.7s)
+  593.4s - 597.1s  (3.7s)
+  599.0s - 602.7s  (3.7s)
+  603.2s - 605.9s  (2.7s)
+  606.8s - 609.1s  (2.3s)
+  610.3s - 619.0s  (8.7s)
+  621.1s - 624.6s  (3.5s)
+  625.5s - 628.1s  (2.6s)
+  638.4s - 641.8s  (3.4s)
+  642.2s - 646.9s  (4.7s)
+  647.8s - 669.2s  (21.4s)
+  670.1s - 702.7s  (32.6s)
+  703.6s - 749.1s  (45.5s)
+  750.1s - 752.8s  (2.7s)
+  758.8s - 768.4s  (9.6s)
+  769.4s - 798.4s  (29.0s)
+  799.3s - 852.9s  (53.6s)
+  853.8s - 858.3s  (4.5s)
+  859.2s - 902.7s  (43.5s)
+  903.6s - 912.1s  (8.5s)
+  913.6s - 918.6s  (5.0s)
+  919.7s - 921.7s  (2.0s)
+  926.9s - 929.8s  (2.9s)
+  932.3s - 938.1s  (5.8s)
+  938.2s - 949.3s  (11.1s)
+  949.4s - 959.3s  (9.9s)
+  967.4s - 969.7s  (2.3s)
+  974.0s - 1004.3s  (30.3s)
+  1016.5s - 1019.8s  (3.3s)
+  1025.6s - 1029.5s  (3.9s)
+  1033.2s - 1035.7s  (2.5s)
+  1039.4s - 1099.9s  (60.5s)
+  1100.8s - 1152.5s  (51.7s)
+  1156.1s - 1164.1s  (8.0s)
+  1167.2s - 1191.6s  (24.4s)
+  1192.5s - 1197.2s  (4.7s)
+  1200.7s - 1211.0s  (10.3s)
+  1211.9s - 1219.0s  (7.1s)
+  1219.9s - 1230.7s  (10.8s)
+  1231.6s - 1244.5s  (12.9s)
+  1248.3s - 1253.0s  (4.7s)
+  1262.2s - 1281.3s  (19.1s)
+  1282.2s - 1300.3s  (18.1s)
+  1301.2s - 1308.3s  (7.1s)
+  1310.2s - 1354.0s  (43.8s)
+  1354.9s - 1361.5s  (6.6s)
+  1371.9s - 1405.8s  (33.9s)
+  1406.7s - 1426.4s  (19.7s)
+  1427.3s - 1460.0s  (32.7s)
+  1463.0s - 1574.1s  (111.1s)
+  1577.5s - 1582.7s  (5.2s)
+  1583.0s - 1585.1s  (2.1s)
+  1587.3s - 1596.1s  (8.8s)
+  1602.0s - 1608.1s  (6.1s)
+  1610.8s - 1615.2s  (4.4s)
+  1619.8s - 1623.2s  (3.4s)
+  1625.8s - 1629.3s  (3.5s)
+  1630.3s - 1635.8s  (5.5s)
+  1636.5s - 1639.4s  (2.9s)
+  1641.0s - 1644.8s  (3.8s)
+  1646.1s - 1649.4s  (3.3s)
+  1651.5s - 1655.7s  (4.2s)
+  1656.5s - 1659.0s  (2.5s)
+  1664.5s - 1667.3s  (2.8s)
+  1668.2s - 1672.2s  (4.0s)
+  1672.6s - 1910.7s  (238.1s)
+  1911.5s - 1917.5s  (6.0s)
+  1920.4s - 1943.4s  (23.0s)
+  1945.5s - 1965.7s  (20.2s)
+  1966.6s - 1980.1s  (13.5s)
+  1980.3s - 1996.3s  (16.0s)
+  1998.9s - 2003.5s  (4.6s)
+  2005.2s - 2011.9s  (6.7s)
+  2017.6s - 2020.1s  (2.5s)
+  2021.5s - 2026.5s  (5.0s)
+  2027.4s - 2034.0s  (6.6s)
+  2034.4s - 2040.7s  (6.3s)
+  2041.0s - 2498.8s  (457.8s)
+  2499.8s - 2504.1s  (4.3s)
+  2504.3s - 2509.7s  (5.4s)
+  2510.1s - 2520.4s  (10.3s)
+  2522.1s - 2527.3s  (5.2s)
+  2531.8s - 2534.4s  (2.6s)
+  2534.8s - 2548.5s  (13.7s)
+  2551.0s - 2555.7s  (4.7s)
+  2557.7s - 2565.8s  (8.1s)
+  2566.6s - 2569.1s  (2.5s)
+  2571.2s - 2578.3s  (7.1s)
+  2579.1s - 2584.1s  (5.0s)
+  2587.0s - 2591.2s  (4.2s)
+  2591.5s - 2610.9s  (19.4s)
+  2614.6s - 2617.8s  (3.2s)
+  2619.0s - 2638.8s  (19.8s)
+  2640.7s - 2643.8s  (3.1s)
+  2648.5s - 2652.9s  (4.4s)
+  2653.3s - 2655.6s  (2.3s)
+  2657.5s - 2659.9s  (2.4s)
+  2667.0s - 2670.7s  (3.7s)
+  2671.6s - 2736.0s  (64.4s)
+
+ENERGY SHIFTS (abrupt transitions — likely phase boundaries):
+  10.0s  rise
+  12.8s  drop
+  34.8s  drop
+  37.2s  rise
+  42.9s  rise
+  92.5s  drop
+  94.5s  rise
+  100.2s  rise
+  103.4s  drop
+  105.5s  rise
+  110.6s  drop
+  112.6s  rise
+  122.8s  drop
+  124.8s  rise
+  131.6s  drop
+  133.6s  rise
+  162.1s  drop
+  178.3s  drop
+  188.4s  rise
+  192.8s  drop
+  194.8s  rise
+  208.5s  drop
+  217.9s  drop
+  221.3s  rise
+  249.0s  drop
+  256.1s  rise
+  268.2s  rise
+  271.7s  drop
+  300.1s  rise
+  308.6s  drop
+  331.8s  rise
+  340.7s  drop
+  342.7s  rise
+  350.0s  drop
+  355.4s  rise
+  364.3s  rise
+  366.3s  drop
+  369.3s  rise
+  371.5s  drop
+  373.5s  rise
+  376.6s  rise
+  378.6s  drop
+  477.8s  drop
+  919.0s  drop
+  921.5s  rise
+  924.1s  drop
+  926.1s  rise
+  931.4s  drop
+  935.5s  drop
+  937.5s  rise
+  941.4s  drop
+  943.4s  drop
+  947.7s  rise
+  949.7s  rise
+  952.6s  drop
+  958.5s  rise
+  960.5s  rise
+  963.4s  drop
+  967.2s  drop
+  969.2s  rise
+  1582.2s  drop
+  1584.3s  rise
+  1593.6s  drop
+  1595.7s  rise
+  1605.5s  drop
+  1607.5s  rise
+  1614.9s  drop
+  1616.9s  rise
+  1624.7s  drop
+  1626.7s  drop
+  1628.7s  rise
+  1635.8s  drop
+  1638.0s  rise
+  1645.1s  drop
+  1647.1s  drop
+  1649.1s  rise
+  1655.7s  drop
+  1657.7s  rise
+  1661.3s  rise
+  1668.2s  drop
+  1670.2s  drop
+  1672.2s  rise
+  1678.7s  drop
+  1680.7s  drop
+  1682.7s  drop
+  1684.9s  rise
+  1686.9s  rise
+  1690.0s  drop
+  1692.0s  drop
+  1696.5s  rise
+  1698.5s  rise
+  1700.7s  drop
+  1702.7s  drop
+  1705.9s  rise
+  1707.9s  rise
+  1711.8s  drop
+  1713.8s  drop
+  1715.8s  drop
+  1718.6s  rise
+  1720.6s  rise
+  1723.1s  drop
+  1725.1s  drop
+  1729.8s  rise
+  1731.8s  rise
+  1734.1s  drop
+  1736.1s  drop
+  1740.8s  rise
+  1742.8s  rise
+  1745.4s  drop
+  1747.4s  drop
+  1750.6s  rise
+  1752.6s  rise
+  1756.4s  drop
+  1758.4s  drop
+  1763.1s  rise
+  1765.1s  rise
+  1767.7s  drop
+  1769.7s  drop
+  1774.5s  rise
+  1776.5s  rise
+  1779.0s  drop
+  1781.0s  drop
+  1785.4s  rise
+  1787.4s  rise
+  1789.5s  drop
+  1791.5s  drop
+  1793.5s  drop
+  1796.2s  rise
+  1798.2s  rise
+  1801.3s  drop
+  1803.3s  drop
+  1807.6s  rise
+  1809.6s  rise
+  1811.9s  drop
+  1813.9s  drop
+  1818.7s  rise
+  1820.7s  rise
+  1824.1s  drop
+  1827.6s  rise
+  1829.6s  rise
+  1831.6s  drop
+  1836.2s  drop
+  1838.2s  rise
+  1846.8s  drop
+  1849.5s  rise
+  1851.5s  rise
+  1853.7s  drop
+  1858.0s  drop
+  1860.6s  rise
+  1862.6s  rise
+  1871.6s  rise
+  1874.9s  drop
+  1876.9s  drop
+  1880.6s  drop
+  1882.6s  rise
+  1885.0s  drop
+  1888.2s  rise
+  1890.9s  drop
+  1893.8s  rise
+  1896.6s  drop
+  1898.6s  drop
+  1900.6s  rise
+  1902.6s  drop
+  1905.0s  rise
+  1913.0s  drop
+  1915.2s  rise
+  1920.2s  drop
+  1922.2s  rise
+  1925.3s  drop
+  1927.4s  rise
+  1938.2s  rise
+  1940.4s  drop
+  1943.3s  rise
+  1946.7s  drop
+  1948.7s  drop
+  1950.7s  rise
+  1968.6s  drop
+  1972.1s  rise
+  1974.5s  drop
+  1976.5s  rise
+  1979.4s  drop
+  1983.2s  rise
+  1986.3s  drop
+  1988.8s  rise
+  1991.0s  drop
+  1993.0s  drop
+  1995.0s  rise
+  2011.0s  rise
+  2018.6s  drop
+  2022.9s  rise
+  2026.6s  drop
+  2028.6s  rise
+  2030.6s  drop
+  2033.0s  rise
+  2035.5s  drop
+  2037.5s  drop
+  2039.5s  rise
+  2046.8s  drop
+  2049.5s  rise
+  2058.0s  drop
+  2061.3s  rise
+  2067.0s  rise
+  2069.1s  drop
+  2075.6s  drop
+  2078.1s  rise
+  2080.5s  drop
+  2082.5s  drop
+  2084.5s  rise
+  2091.5s  drop
+  2094.5s  rise
+  2102.7s  drop
+  2106.0s  rise
+  2108.3s  drop
+  2111.5s  rise
+  2114.0s  drop
+  2117.4s  rise
+  2122.8s  rise
+  2124.8s  drop
+  2128.2s  rise
+  2130.2s  rise
+  2136.2s  drop
+  2139.3s  rise
+  2147.3s  drop
+  2150.7s  rise
+  2156.3s  rise
+  2158.4s  drop
+  2161.8s  rise
+  2164.6s  drop
+  2167.3s  rise
+  2169.6s  drop
+  2171.6s  drop
+  2173.6s  rise
+  2180.6s  drop
+  2183.9s  rise
+  2192.1s  drop
+  2195.3s  rise
+  2197.3s  drop
+  2200.8s  rise
+  2203.0s  drop
+  2206.5s  rise
+  2209.2s  drop
+  2212.0s  rise
+  2214.3s  drop
+  2216.3s  drop
+  2218.3s  rise
+  2225.3s  drop
+  2228.5s  rise
+  2235.3s  rise
+  2237.3s  drop
+  2240.0s  rise
+  2245.6s  rise
+  2247.7s  drop
+  2251.6s  rise
+  2253.8s  drop
+  2256.6s  rise
+  2259.0s  drop
+  2262.2s  rise
+  2270.1s  drop
+  2272.9s  rise
+  2279.6s  rise
+  2281.6s  drop
+  2284.5s  rise
+  2286.8s  drop
+  2290.2s  rise
+  2292.3s  drop
+  2295.8s  rise
+  2298.2s  drop
+  2301.4s  rise
+  2303.4s  drop
+  2305.4s  drop
+  2307.4s  rise
+  2314.9s  drop
+  2317.7s  rise
+  2325.9s  drop
+  2329.2s  rise
+  2331.4s  drop
+  2334.8s  rise
+  2337.3s  drop
+  2340.4s  rise
+  2343.9s  drop
+  2346.0s  rise
+  2348.1s  drop
+  2350.1s  drop
+  2352.1s  rise
+  2359.3s  drop
+  2362.6s  rise
+  2370.6s  drop
+  2373.8s  rise
+  2376.2s  drop
+  2379.4s  rise
+  2381.7s  drop
+  2385.1s  rise
+  2387.9s  drop
+  2390.7s  rise
+  2392.7s  drop
+  2394.7s  drop
+  2396.7s  rise
+  2404.0s  drop
+  2407.3s  rise
+  2415.0s  drop
+  2418.6s  rise
+  2421.1s  drop
+  2424.1s  rise
+  2426.5s  drop
+  2429.7s  rise
+  2432.5s  drop
+  2435.3s  rise
+  2437.3s  drop
+  2439.3s  drop
+  2441.3s  rise
+  2448.7s  drop
+  2451.6s  rise
+  2459.9s  drop
+  2463.2s  rise
+  2465.3s  drop
+  2468.7s  rise
+  2470.8s  drop
+  2475.0s  rise
+  2477.2s  drop
+  2479.9s  rise
+  2482.2s  drop
+  2485.9s  rise
+  2487.9s  rise
+  2496.7s  rise
+  2499.6s  drop
+  2502.1s  rise
+  2504.3s  drop
+  2506.3s  drop
+  2508.6s  rise
+  2512.6s  drop
+  2514.6s  drop
+  2516.6s  rise
+  2518.6s  rise
+  2521.3s  drop
+  2523.3s  drop
+  2525.3s  rise
+  2527.3s  rise
+  2529.4s  drop
+  2536.5s  drop
+  2538.5s  drop
+  2540.5s  rise
+  2543.8s  drop
+  2551.1s  drop
+  2554.7s  rise
+  2557.1s  drop
+  2559.1s  drop
+  2561.4s  rise
+  2564.8s  rise
+  2570.7s  drop
+  2572.7s  drop
+  2574.7s  rise
+  2579.8s  drop
+  2583.5s  rise
+  2591.9s  drop
+  2606.5s  rise
+  2609.9s  rise
+  2614.7s  drop
+  2616.8s  rise
+  2618.8s  drop
+  2620.8s  rise
+  2627.8s  drop
+  2629.8s  rise
+  2637.4s  rise
+  2640.0s  drop
+  2642.3s  rise
+  2644.9s  drop
+  2646.9s  rise
+  2648.9s  drop
+  2651.5s  rise
+  2656.6s  drop
+  2658.9s  rise
+  2662.2s  drop
+  2664.2s  rise
+  2671.1s  drop
+  2675.3s  rise
+  2695.3s  rise
+  2712.3s  drop
+  2717.3s  drop
+  2724.0s  drop
+
+SPEECH SPANS (narrator talking):
+  16.7s - 17.7s  (1.0s)
+  17.8s - 18.9s  (1.1s)
+  19.6s - 20.6s  (1.0s)
+  21.0s - 21.5s  (0.5s)
+  22.3s - 23.7s  (1.4s)
+  26.1s - 26.9s  (0.8s)
+  27.7s - 30.2s  (2.5s)
+  30.7s - 32.5s  (1.8s)
+  34.2s - 35.8s  (1.6s)
+  38.2s - 39.9s  (1.7s)
+  40.5s - 41.8s  (1.3s)
+  42.6s - 43.3s  (0.7s)
+  43.9s - 44.8s  (0.9s)
+  45.4s - 46.3s  (0.9s)
+  49.1s - 49.5s  (0.4s)
+  49.8s - 50.1s  (0.3s)
+  53.2s - 54.1s  (0.9s)
+  55.6s - 56.3s  (0.7s)
+  61.6s - 62.5s  (0.9s)
+  63.1s - 64.0s  (0.9s)
+  68.8s - 69.7s  (0.9s)
+  72.0s - 72.8s  (0.8s)
+  76.1s - 76.5s  (0.4s)
+  76.9s - 77.7s  (0.8s)
+  87.3s - 88.3s  (1.0s)
+  94.5s - 94.9s  (0.4s)
+  99.2s - 100.0s  (0.8s)
+  100.4s - 102.0s  (1.6s)
+  103.1s - 104.7s  (1.6s)
+  105.7s - 106.6s  (0.9s)
+  107.4s - 109.0s  (1.6s)
+  110.2s - 111.3s  (1.1s)
+  113.9s - 115.8s  (1.9s)
+  116.1s - 117.3s  (1.2s)
+  119.8s - 121.7s  (1.9s)
+  122.2s - 123.2s  (1.0s)
+  125.3s - 127.3s  (2.0s)
+  128.9s - 129.8s  (0.9s)
+  131.0s - 131.9s  (0.9s)
+  133.8s - 134.5s  (0.7s)
+  134.6s - 136.2s  (1.6s)
+  141.9s - 142.8s  (0.9s)
+  148.0s - 149.0s  (1.0s)
+  149.5s - 150.4s  (0.9s)
+  152.5s - 153.4s  (0.9s)
+  154.0s - 154.9s  (0.9s)
+  157.9s - 158.8s  (0.9s)
+  159.5s - 160.5s  (1.0s)
+  162.7s - 163.4s  (0.7s)
+  163.9s - 166.2s  (2.3s)
+  166.8s - 167.9s  (1.1s)
+  171.9s - 172.7s  (0.8s)
+  173.1s - 173.8s  (0.7s)
+  174.4s - 175.3s  (0.9s)
+  176.8s - 179.4s  (2.6s)
+  180.2s - 180.9s  (0.7s)
+  181.2s - 182.1s  (0.9s)
+  184.5s - 187.2s  (2.7s)
+  188.5s - 191.3s  (2.8s)
+  192.7s - 193.6s  (0.9s)
+  195.9s - 197.0s  (1.1s)
+  197.4s - 199.2s  (1.8s)
+  200.2s - 201.4s  (1.2s)
+  201.9s - 202.8s  (0.9s)
+  203.8s - 204.4s  (0.6s)
+  205.2s - 205.6s  (0.4s)
+  206.5s - 209.4s  (2.9s)
+  210.7s - 212.8s  (2.1s)
+  212.9s - 213.9s  (1.0s)
+  215.8s - 216.6s  (0.8s)
+  216.7s - 218.5s  (1.8s)
+  221.8s - 222.7s  (0.9s)
+  228.2s - 229.2s  (1.0s)
+  234.0s - 234.9s  (0.9s)
+  246.9s - 247.8s  (0.9s)
+  268.0s - 268.4s  (0.4s)
+  269.8s - 270.8s  (1.0s)
+  271.0s - 271.9s  (0.9s)
+  273.5s - 274.0s  (0.5s)
+  279.2s - 280.1s  (0.9s)
+  281.7s - 284.2s  (2.5s)
+  295.2s - 296.2s  (1.0s)
+  300.6s - 302.0s  (1.4s)
+  306.4s - 307.3s  (0.9s)
+  311.1s - 311.5s  (0.4s)
+  311.7s - 313.6s  (1.9s)
+  313.7s - 314.3s  (0.6s)
+  324.1s - 324.6s  (0.5s)
+  331.0s - 331.4s  (0.4s)
+  332.0s - 334.5s  (2.5s)
+  335.2s - 336.5s  (1.3s)
+  337.4s - 339.1s  (1.7s)
+  340.1s - 341.5s  (1.4s)
+  342.6s - 346.2s  (3.6s)
+  346.5s - 346.9s  (0.4s)
+  348.0s - 349.0s  (1.0s)
+  350.3s - 351.1s  (0.8s)
+  352.4s - 353.5s  (1.1s)
+  353.7s - 354.5s  (0.8s)
+  356.2s - 358.1s  (1.9s)
+  358.7s - 359.1s  (0.4s)
+  360.4s - 361.4s  (1.0s)
+  361.7s - 363.3s  (1.6s)
+  364.6s - 366.0s  (1.4s)
+  368.8s - 369.2s  (0.4s)
+  369.7s - 371.1s  (1.4s)
+  371.3s - 372.2s  (0.9s)
+  373.8s - 374.2s  (0.4s)
+  376.2s - 377.0s  (0.8s)
+  377.3s - 378.3s  (1.0s)
+  396.2s - 396.9s  (0.7s)
+  412.9s - 413.6s  (0.7s)
+  435.0s - 435.9s  (0.9s)
+  458.8s - 459.1s  (0.3s)
+  459.4s - 459.7s  (0.3s)
+  465.5s - 466.4s  (0.9s)
+  467.4s - 468.8s  (1.4s)
+  470.5s - 471.5s  (1.0s)
+  471.7s - 472.7s  (1.0s)
+  473.2s - 476.9s  (3.7s)
+  496.6s - 497.1s  (0.5s)
+  498.5s - 498.8s  (0.3s)
+  502.2s - 502.7s  (0.5s)
+  507.8s - 508.3s  (0.5s)
+  512.9s - 513.2s  (0.3s)
+  513.4s - 513.9s  (0.5s)
+  530.1s - 530.6s  (0.5s)
+  535.7s - 536.2s  (0.5s)
+  552.5s - 552.9s  (0.4s)
+  558.0s - 558.5s  (0.5s)
+  580.4s - 580.8s  (0.4s)
+  585.5s - 586.4s  (0.9s)
+  591.1s - 592.0s  (0.9s)
+  592.5s - 593.4s  (0.9s)
+  597.1s - 597.6s  (0.5s)
+  602.7s - 603.2s  (0.5s)
+  605.9s - 606.8s  (0.9s)
+  609.1s - 610.3s  (1.2s)
+  619.0s - 619.9s  (0.9s)
+  620.2s - 621.1s  (0.9s)
+  624.6s - 625.5s  (0.9s)
+  628.1s - 629.9s  (1.8s)
+  630.9s - 632.8s  (1.9s)
+  633.7s - 634.6s  (0.9s)
+  634.9s - 635.8s  (0.9s)
+  637.9s - 638.4s  (0.5s)
+  641.8s - 642.2s  (0.4s)
+  646.9s - 647.8s  (0.9s)
+  669.2s - 670.1s  (0.9s)
+  702.7s - 703.6s  (0.9s)
+  749.1s - 750.1s  (1.0s)
+  752.8s - 753.7s  (0.9s)
+  755.2s - 756.8s  (1.6s)
+  757.2s - 758.8s  (1.6s)
+  768.4s - 769.4s  (1.0s)
+  798.4s - 799.3s  (0.9s)
+  852.9s - 853.8s  (0.9s)
+  858.3s - 859.2s  (0.9s)
+  902.7s - 903.6s  (0.9s)
+  913.2s - 913.6s  (0.4s)
+  918.6s - 919.7s  (1.1s)
+  921.7s - 922.5s  (0.8s)
+  923.3s - 923.7s  (0.4s)
+  923.9s - 924.4s  (0.5s)
+  929.8s - 932.3s  (2.5s)
+  959.3s - 959.7s  (0.4s)
+  960.3s - 960.6s  (0.3s)
+  961.6s - 962.7s  (1.1s)
+  966.5s - 967.4s  (0.9s)
+  969.7s - 971.7s  (2.0s)
+  973.1s - 974.0s  (0.9s)
+  1004.3s - 1006.7s  (2.4s)
+  1007.1s - 1009.5s  (2.4s)
+  1010.6s - 1011.5s  (0.9s)
+  1012.0s - 1013.9s  (1.9s)
+  1014.9s - 1016.5s  (1.6s)
+  1019.8s - 1022.4s  (2.6s)
+  1022.5s - 1023.4s  (0.9s)
+  1023.9s - 1025.6s  (1.7s)
+  1029.5s - 1030.4s  (0.9s)
+  1032.3s - 1033.2s  (0.9s)
+  1035.7s - 1036.6s  (0.9s)
+  1038.5s - 1039.4s  (0.9s)
+  1099.9s - 1100.8s  (0.9s)
+  1152.5s - 1153.4s  (0.9s)
+  1155.2s - 1156.1s  (0.9s)
+  1164.1s - 1165.0s  (0.9s)
+  1166.3s - 1167.2s  (0.9s)
+  1191.6s - 1192.5s  (0.9s)
+  1197.2s - 1198.1s  (0.9s)
+  1199.8s - 1200.7s  (0.9s)
+  1211.0s - 1211.9s  (0.9s)
+  1219.0s - 1219.9s  (0.9s)
+  1230.7s - 1231.6s  (0.9s)
+  1244.5s - 1246.2s  (1.7s)
+  1246.9s - 1248.3s  (1.4s)
+  1253.0s - 1253.9s  (0.9s)
+  1254.4s - 1256.2s  (1.8s)
+  1257.8s - 1258.7s  (0.9s)
+  1259.0s - 1260.0s  (1.0s)
+  1261.2s - 1262.2s  (1.0s)
+  1281.3s - 1282.2s  (0.9s)
+  1300.3s - 1301.2s  (0.9s)
+  1308.3s - 1309.2s  (0.9s)
+  1309.3s - 1310.2s  (0.9s)
+  1354.0s - 1354.9s  (0.9s)
+  1361.5s - 1362.4s  (0.9s)
+  1363.1s - 1364.0s  (0.9s)
+  1365.9s - 1367.5s  (1.6s)
+  1368.5s - 1369.4s  (0.9s)
+  1370.7s - 1371.9s  (1.2s)
+  1405.8s - 1406.7s  (0.9s)
+  1426.4s - 1427.3s  (0.9s)
+  1460.0s - 1460.9s  (0.9s)
+  1462.1s - 1463.0s  (0.9s)
+  1574.1s - 1575.0s  (0.9s)
+  1576.0s - 1577.5s  (1.5s)
+  1585.1s - 1585.5s  (0.4s)
+  1586.3s - 1587.3s  (1.0s)
+  1596.1s - 1596.4s  (0.3s)
+  1597.2s - 1597.6s  (0.4s)
+  1597.8s - 1598.3s  (0.5s)
+  1599.6s - 1599.9s  (0.3s)
+  1601.0s - 1602.0s  (1.0s)
+  1608.1s - 1608.4s  (0.3s)
+  1608.7s - 1609.2s  (0.5s)
+  1609.9s - 1610.8s  (0.9s)
+  1615.2s - 1615.6s  (0.4s)
+  1618.9s - 1619.8s  (0.9s)
+  1623.2s - 1623.7s  (0.5s)
+  1629.3s - 1630.3s  (1.0s)
+  1635.8s - 1636.5s  (0.7s)
+  1640.6s - 1641.0s  (0.4s)
+  1644.8s - 1645.5s  (0.7s)
+  1649.4s - 1649.8s  (0.4s)
+  1655.7s - 1656.5s  (0.8s)
+  1659.9s - 1660.4s  (0.5s)
+  1661.3s - 1662.0s  (0.7s)
+  1662.8s - 1663.4s  (0.6s)
+  1663.6s - 1664.5s  (0.9s)
+  1672.2s - 1672.6s  (0.4s)
+  1910.7s - 1911.5s  (0.8s)
+  1917.5s - 1918.4s  (0.9s)
+  1919.6s - 1919.9s  (0.3s)
+  1920.0s - 1920.4s  (0.4s)
+  1945.0s - 1945.5s  (0.5s)
+  1996.3s - 1997.1s  (0.8s)
+  1998.0s - 1998.9s  (0.9s)
+  2004.3s - 2005.2s  (0.9s)
+  2011.9s - 2012.3s  (0.4s)
+  2013.7s - 2015.0s  (1.3s)
+  2017.2s - 2017.6s  (0.4s)
+  2027.1s - 2027.4s  (0.3s)
+  2034.0s - 2034.4s  (0.4s)
+  2498.8s - 2499.8s  (1.0s)
+  2509.7s - 2510.1s  (0.4s)
+  2521.7s - 2522.1s  (0.4s)
+  2528.1s - 2528.4s  (0.3s)
+  2528.7s - 2529.0s  (0.3s)
+  2529.2s - 2530.2s  (1.0s)
+  2531.4s - 2531.8s  (0.4s)
+  2534.4s - 2534.8s  (0.4s)
+  2548.5s - 2548.8s  (0.3s)
+  2550.5s - 2551.0s  (0.5s)
+  2565.8s - 2566.6s  (0.8s)
+  2569.1s - 2569.5s  (0.4s)
+  2570.3s - 2571.2s  (0.9s)
+  2578.3s - 2579.1s  (0.8s)
+  2584.1s - 2584.8s  (0.7s)
+  2586.6s - 2587.0s  (0.4s)
+  2591.2s - 2591.5s  (0.3s)
+  2610.9s - 2611.8s  (0.9s)
+  2612.1s - 2612.5s  (0.4s)
+  2612.7s - 2613.1s  (0.4s)
+  2617.8s - 2618.5s  (0.7s)
+  2618.6s - 2619.0s  (0.4s)
+  2639.1s - 2639.5s  (0.4s)
+  2643.8s - 2644.2s  (0.4s)
+  2645.4s - 2645.8s  (0.4s)
+  2647.0s - 2647.3s  (0.3s)
+  2647.6s - 2648.5s  (0.9s)
+  2652.9s - 2653.3s  (0.4s)
+  2655.6s - 2656.1s  (0.5s)
+  2656.3s - 2657.5s  (1.2s)
+  2659.9s - 2660.9s  (1.0s)
+  2661.4s - 2662.4s  (1.0s)
+  2662.6s - 2662.9s  (0.3s)
+  2666.1s - 2667.0s  (0.9s)
+  2670.7s - 2671.6s  (0.9s)
+
+DURATION_SECONDS: 2736.030
+
+VTT_TRANSCRIPT (annotated with silence markers):
+[11.04-12.00] All
+[12.00-13.52] right.
+[13.52-14.40] Welcome
+[14.40-14.64] all
+[14.64-14.80] of
+[14.80-15.04] you
+[15.04-15.60] beautiful
+[15.60-16.32] breathing
+[16.32-16.72] people
+[16.72-16.88] to
+[16.88-17.12] this
+[17.12-17.92] breathwork
+[17.92-18.32] beats
+[18.32-18.56] by
+[18.56-19.28] Toic
+[19.28-19.84] Breathe
+[19.84-20.16] with
+[20.16-20.80] Sandy
+[20.80-22.08] Collaboration.
+[22.08-22.40] In
+[22.40-22.96] today's
+[22.96-23.44] session,
+[23.44-23.76] we'll
+[23.76-24.00] be
+[24.00-24.24] going
+[24.24-24.40] on
+[24.40-24.64] a
+[24.80-25.84] 45-minute
+[25.84-26.56] breathing
+[26.56-27.20] journey
+[27.20-27.36] with
+[27.36-28.08] the
+[28.08-28.72] intention
+[28.72-29.04] to
+[29.04-29.92] access
+[29.92-31.12] non-ordinary
+[31.12-31.52] states
+[31.52-31.76] of
+[31.76-32.64] consciousness
+[32.64-32.96] that
+[32.96-33.20] can
+[33.20-33.60] lead
+[33.60-33.76] to
+[33.76-34.56] beautiful
+[34.56-35.28] healing
+[35.28-37.44] experiences.  <<word spans 2.2s of silence>>
+[37.44-38.00] Set
+[38.00-38.32] and
+[38.32-38.96] setting
+[38.96-39.20] are
+[39.20-40.00] extremely
+[40.00-40.24] important
+[40.24-40.40] for
+[40.40-40.96] a
+[40.96-41.60] journey
+[41.60-41.92] like
+[41.92-42.56] this.
+[42.56-42.88] So
+[42.88-43.36] let's
+[43.36-44.00] begin
+[44.00-44.32] by
+[44.32-45.12] finding
+[45.12-45.44] a
+[45.44-46.08] safe
+[46.08-46.72] space
+[46.72-46.96] where
+[46.96-47.20] you
+[47.20-47.44] can
+[47.44-47.84] lay
+[47.84-48.08] down
+[48.08-49.04] comfortably
+[49.04-49.20] for
+[49.20-49.36] the
+[49.36-49.76] next
+[50.32-51.44] minutes.
+[51.44-52.08] Placing
+[52.08-52.32] a
+[52.32-52.88] pillow
+[52.88-53.04] or
+[53.04-53.20] a
+[53.20-54.16] cushion
+[54.16-54.48] under
+[54.48-54.72] your
+[54.72-55.28] knees
+[55.28-55.44] to
+[55.44-55.68] give
+[55.68-55.92] you
+[55.92-56.08] some
+[56.08-56.56] extra
+[56.56-56.88] back
+[56.88-57.52] support
+[57.52-57.84] is
+[57.84-58.40] always
+[58.40-59.44] welcome.
+[59.44-59.76] And
+[59.76-60.08] having
+[60.08-60.24] a
+[60.24-60.80] blanket
+[60.80-61.60] nearby
+[61.60-61.92] is
+[61.92-62.16] also
+[62.16-63.04] recommended
+[63.04-63.20] in
+[63.20-63.44] case
+[63.44-63.76] you
+[63.76-64.08] get
+[64.08-65.20] cold.
+[65.20-65.92] Wearing
+[65.92-67.20] headphones
+[67.20-67.44] or
+[67.44-68.00] listening
+[68.00-68.24] through
+[68.24-68.40] a
+[68.40-68.72] high
+[68.72-69.28] quality
+[69.28-70.00] speaker
+[70.00-70.24] is
+[70.24-70.72] highly
+[70.72-71.84] recommended
+[71.84-72.16] because
+[72.16-72.48] this
+[72.48-73.04] music
+[73.04-73.36] was
+[73.36-74.16] specifically
+[74.16-74.64] made
+[74.64-74.88] to
+[74.88-75.84] accompany
+[75.84-76.16] all
+[76.16-76.48] of
+[76.48-76.72] us
+[76.72-77.04] on
+[77.04-77.20] this
+[77.20-77.92] beautiful
+[77.92-78.64] breathing
+[78.64-80.24] journey.
+[80.24-80.56] So
+[80.56-80.88] in
+[80.88-81.44] today's
+[81.44-82.16] journey,
+[82.16-82.56] we'll
+[82.56-82.80] be
+[82.80-83.60] breathing
+[83.60-83.92] in
+[83.92-84.16] and
+[84.16-84.40] out
+[84.40-84.64] through
+[84.64-84.88] the
+[84.88-85.36] mouth
+[85.36-85.60] in
+[85.60-85.76] a
+[85.76-86.64] connected
+[86.64-87.68] way.
+[87.68-88.48] Starting
+[88.48-88.72] with
+[88.72-88.88] the
+[88.88-89.44] lower
+[89.44-90.00] belly,
+[90.00-90.24] then
+[90.24-90.48] you
+[90.48-90.72] move
+[90.72-90.88] it
+[90.88-91.04] up
+[91.04-91.20] to
+[91.20-91.44] the
+[91.44-91.84] heart
+[91.84-92.08] and
+[92.08-92.32] let
+[92.32-92.56] it
+[92.56-94.32] out
+[94.32-94.80] so
+[94.80-96.00] belly
+[96.00-97.36] heart
+[97.36-98.96] out
+[98.96-99.20] and
+[99.20-99.68] it's
+[99.68-100.00] an
+[100.00-100.80] active
+[100.80-101.12] but
+[101.12-101.84] gentle
+[101.84-102.56] inhale
+[102.56-102.72] and
+[102.72-102.96] a
+[102.96-103.28] very
+[103.28-103.92] passive
+[103.92-105.20] exhale
+[105.20-106.72] con,necting
+[106.72-107.04] the
+[107.04-107.92] inhale
+[107.92-108.16] to
+[108.16-108.40] the
+[108.40-109.60] exhale
+[109.60-109.92] with
+[109.92-110.24] no
+[110.24-111.12] pauses
+[111.12-111.36] in
+[111.36-112.48] between.
+[112.48-112.72] And
+[112.72-113.12] we'll
+[113.04-113.20] be
+[113.20-113.92] breathing
+[113.92-114.16] like
+[114.16-114.48] this
+[114.48-114.80] for
+[114.80-115.04] about
+[115.60-116.16] minutes
+[116.16-116.48] with
+[116.48-116.64] one
+[116.64-117.12] short
+[117.12-117.60] breath
+[117.60-117.92] hold
+[117.92-118.08] during
+[118.08-118.16] the
+[118.16-118.40] middle
+[118.32-118.48] of
+[118.48-119.04] the
+[119.04-119.52] journey
+[119.52-119.84] to
+[119.84-120.32] balance
+[120.32-120.48] out
+[120.48-120.64] our
+[120.64-121.28] nervous
+[121.28-121.60] system
+[121.60-121.84] and
+[121.84-122.08] to
+[122.08-122.48] allow
+[122.48-122.64] us
+[122.64-122.88] to
+[122.88-123.04] go
+[123.04-123.20] a
+[123.20-123.44] bit
+[123.44-125.04] deeper.
+[125.04-125.36] You
+[125.36-125.76] might
+[125.76-126.48] experience
+[126.48-126.72] some
+[126.72-127.68] tingling
+[127.68-127.92] all
+[127.92-128.24] over
+[128.24-128.48] your
+[128.48-128.96] body
+[128.96-129.28] or
+[129.28-129.52] some
+[129.52-130.32] cramping
+[130.32-130.56] in
+[130.56-130.80] your
+[130.80-131.12] hands
+[131.12-131.36] or
+[131.36-132.24] mouth
+[132.24-133.60] area.
+[133.60-134.16] Just
+[134.16-134.48] know
+[134.48-134.80] that
+[134.80-135.12] these
+[135.12-136.08] sensations
+[136.08-136.40] are
+[136.40-137.36] normal
+[137.36-137.68] and
+[137.68-138.00] that
+[138.00-138.32] you
+[138.32-138.64] are
+[138.64-139.52] empowered
+[139.52-139.76] to
+[139.76-140.00] go
+[140.00-140.24] as
+[140.24-140.64] deep
+[140.64-140.80] as
+[140.80-141.04] you
+[141.04-141.36] would
+[141.36-141.84] like.
+[141.84-142.08] And
+[142.08-142.32] if
+[142.32-142.64] you
+[142.64-142.96] ever
+[142.96-143.44] feel
+[143.44-144.32] overwhelmed,
+[144.32-145.20] just
+[145.20-145.84] return
+[145.84-146.16] to
+[146.16-146.72] nasal
+[146.72-147.52] breathing
+[147.52-147.84] and
+[147.84-148.16] all
+[148.16-149.12] sensations
+[149.12-149.44] will
+[149.44-150.00] return
+[150.00-150.32] to
+[150.32-151.28] normal.
+[151.28-151.60] This
+[151.60-151.92] is
+[151.92-152.16] your
+[152.16-153.04] journey
+[153.04-153.36] so
+[153.36-153.68] you
+[153.68-154.00] are
+[154.00-154.32] in
+[154.32-155.28] control
+[155.28-155.60] of
+[155.60-155.92] how
+[155.92-156.24] far
+[156.24-156.56] you
+[156.56-156.80] would
+[156.80-157.04] like
+[157.04-157.36] to
+[157.36-157.92] go.
+[157.92-158.24] This
+[158.24-158.48] is
+[158.48-158.72] a
+[158.72-159.36] powerful
+[159.36-160.00] practice,
+[160.00-160.32] and
+[160.32-160.56] I
+[160.56-161.44] recommend
+[161.44-162.08] having
+[162.08-162.40] no
+[162.40-163.84] expectations.
+[163.84-164.24] Just
+[164.24-164.88] enjoy
+[164.88-165.20] this
+[165.20-165.44] time
+[165.44-165.84] you're
+[165.84-166.32] taking
+[166.32-166.56] to
+[166.56-167.12] connect
+[167.12-167.28] with
+[167.28-167.92] yourself
+[167.92-168.08] on
+[168.08-168.24] a
+[168.24-168.88] deeper
+[168.88-170.00] level.
+[170.00-171.04] Enduring
+[171.04-171.28] these
+[171.28-172.40] non-ordinary
+[172.40-173.12] states,
+[173.12-173.28] our
+[173.28-174.24] psychological
+[174.24-175.20] defenses
+[175.20-176.40] lower,
+[176.40-177.20] allowing
+[177.20-178.00] suppressed
+[178.00-178.64] material
+[178.64-178.96] to
+[178.96-180.08] surface.
+[180.08-180.40] This
+[180.40-180.88] gives
+[180.88-181.12] us
+[181.12-181.44] the
+[181.44-182.24] opportunity
+[182.24-182.48] to
+[182.48-183.04] relive
+[183.04-183.20] and
+[183.20-184.00] to
+[184.00-184.56] feel
+[184.56-184.72] in
+[184.72-184.96] a
+[184.96-185.52] safe
+[185.52-186.16] space
+[186.16-186.48] what
+[186.48-186.88] needs
+[186.88-187.12] to
+[187.12-187.36] be
+[187.36-188.40] felt.
+[188.40-188.72] So
+[188.72-188.96] in
+[188.96-189.20] this
+[189.20-189.76] session,
+[189.76-190.08] just
+[190.08-190.64] allow
+[190.64-191.28] yourself
+[191.28-191.52] to
+[191.52-191.92] feel
+[191.92-192.56] everything
+[192.56-192.88] that
+[192.88-193.20] needs
+[193.20-193.44] to
+[193.44-193.68] be
+[193.68-194.56] felt.
+[194.56-194.80] And
+[194.80-195.04] when
+[195.04-195.28] the
+[195.28-195.52] act
+[195.52-195.68] of
+[195.68-196.16] breathing
+[196.16-196.32] is
+[196.32-197.44] finished,
+[197.44-197.76] be
+[197.76-198.24] sure
+[198.24-198.56] to
+[198.56-199.20] continue
+[199.20-199.84] lying
+[199.84-200.40] down
+[200.40-200.64] and
+[200.64-200.96] to
+[200.96-201.36] stay
+[201.36-201.52] for
+[201.52-201.76] the
+[201.76-202.72] integration
+[202.72-203.60] period.
+[203.60-203.92] This
+[203.92-204.16] is
+[204.16-204.32] where
+[204.32-204.56] the
+[204.56-205.12] magic
+[205.12-205.92] happens.
+[205.92-206.80] Profound
+[206.80-207.60] insights
+[207.60-207.92] and
+[207.92-208.88] realizations
+[208.88-209.20] can
+[209.20-210.64] occur.
+[210.64-210.96] So
+[210.96-211.28] just
+[211.28-211.60] be
+[211.60-212.24] patient
+[212.24-212.56] and
+[212.56-213.20] allow
+[213.20-214.08] yourself
+[214.08-214.40] to
+[214.40-215.84] feel
+[215.84-216.40] most
+[216.40-217.04] importantly,
+[217.04-217.36] just
+[217.36-217.76] allow
+[217.76-218.48] yourself
+[218.48-218.80] to
+[218.80-220.32] be
+[220.32-221.68] beautiful.
+[221.68-222.00] So
+[222.00-222.32] let's
+[222.32-223.28] begin
+[223.28-223.92] taking
+[223.92-224.08] a
+[224.08-224.72] few
+[224.72-225.20] big
+[225.20-225.84] breaths
+[225.84-226.08] in
+[226.08-226.48] through
+[226.48-226.80] the
+[226.80-227.76] nose,
+[227.76-228.00] let
+[228.00-228.24] it
+[228.24-228.48] out
+[228.48-228.72] with
+[228.72-229.04] a
+[229.04-230.64] side.
+[230.64-231.20] Another
+[231.20-231.84] inhale
+[231.84-232.24] through
+[232.24-232.48] the
+[232.48-233.76] nose.
+[233.76-234.00] A
+[234.00-234.72] nice
+[234.72-236.24] sigh,
+[236.24-236.96] another
+[236.96-237.60] big
+[237.60-239.52] inhale,
+[239.52-241.20] relax,
+[241.20-241.52] and
+[241.52-242.40] continue
+[242.40-242.72] with
+[242.72-242.96] this
+[242.96-243.68] rhythmic
+[243.68-245.36] breathing,
+[245.36-246.08] letting
+[246.08-246.32] go
+[246.32-246.64] of
+[246.64-246.96] any
+[246.96-248.00] tension
+[248.00-248.16] that
+[248.16-248.88] you're
+[248.88-249.44] holding
+[249.44-249.76] on
+[249.76-261.36] to  <<word spans 11.6s of silence>>
+[261.36-261.44] the
+[261.44-261.52] bottom
+[261.44-261.52] of
+[261.44-261.52] the
+[261.44-269.04] bigger.  <<word spans 7.6s of silence>>
+[269.04-269.36] All
+[269.36-270.08] right,
+[270.08-270.40] this
+[270.40-270.64] will
+[270.64-270.88] be
+[270.88-271.20] a
+[271.20-271.52] last
+[271.52-272.48] rhythmic
+[272.48-274.64] breath.  <<word spans 2.2s of silence>>
+[274.64-275.12] Now
+[275.12-275.44] take
+[275.44-275.60] a
+[275.60-276.08] big
+[276.08-276.88] beautiful
+[276.88-277.68] inhale
+[277.68-277.92] all
+[277.92-278.16] the
+[278.16-278.40] way
+[278.40-278.64] in
+[278.64-278.96] and
+[278.96-279.44] hold
+[279.44-279.76] this
+[279.76-280.00] at
+[280.00-280.32] the
+[280.32-281.28] top.
+[281.28-282.08] Relax
+[282.08-282.32] in
+[282.32-282.48] your
+[282.48-283.28] shoulders,
+[283.28-283.84] relax
+[283.84-284.08] in
+[284.08-284.40] your
+[284.40-294.08] body.  <<word spans 9.7s of silence>>
+[294.08-294.56] Now
+[294.56-294.80] let
+[294.80-294.96] it
+[294.96-295.36] out
+[295.36-295.60] with
+[295.60-295.92] a
+[295.92-299.04] sigh.  <<word spans 3.1s of silence>>
+[299.04-300.32] Beautiful.
+[300.32-300.88] Bringing
+[300.88-301.04] a
+[301.04-301.60] gentle
+[301.60-302.16] smile
+[302.16-302.48] to
+[302.48-302.80] your
+[302.80-303.76] face
+[303.76-304.08] as
+[304.08-304.32] we
+[304.32-304.64] get
+[304.64-305.04] ready
+[305.04-305.28] for
+[305.28-305.44] the
+[305.44-305.84] active
+[305.84-306.40] breathing
+[306.40-306.64] part
+[306.64-306.80] of
+[306.80-306.96] this
+[306.96-307.68] journey.
+[307.68-308.00] In
+[308.00-308.24] and
+[308.24-308.56] out
+[308.56-308.96] through
+[308.96-309.20] the
+[309.20-310.56] mouth.
+[310.56-310.88] In
+[310.88-311.68] three,
+[311.68-312.40] two,
+[312.40-330.88] one.  <<word spans 18.5s of silence>>
+[330.88-332.08] Beautiful.
+[332.08-332.40] Just
+[332.40-332.96] taking
+[332.96-333.28] these
+[333.28-333.60] first
+[333.60-334.16] few
+[334.16-334.80] minutes
+[334.80-335.12] to
+[335.12-335.76] ground
+[335.76-336.96] yourself,
+[336.96-337.60] connect
+[337.60-337.76] with
+[337.76-338.00] the
+[338.00-338.40] space
+[338.40-338.64] that
+[338.64-339.20] you're
+[339.20-339.68] in
+[339.68-340.00] and
+[340.00-340.24] to
+[340.24-340.88] relax
+[340.88-341.20] the
+[341.20-342.40] body
+[342.40-342.96] using
+[342.96-343.36] each
+[343.36-344.00] exhale
+[344.00-344.32] to
+[344.32-344.88] release
+[344.88-345.36] any
+[345.36-346.56] tension
+[346.56-347.36] inhale
+[347.36-347.84] bringing
+[347.84-348.08] in
+[348.08-348.32] the
+[348.32-348.96] energy
+[348.96-349.68] letting
+[349.68-350.00] go
+[350.00-350.24] on
+[350.24-350.56] the
+[350.56-351.92] exhale.
+[351.92-352.00] And
+[351.92-352.16] see
+[352.16-352.24] if
+[352.24-352.88] you
+[352.88-353.12] could
+[353.12-353.60] feel
+[353.60-353.84] that
+[353.84-355.28] connection
+[355.28-355.52] from
+[355.52-355.76] the
+[355.76-356.16] bottom
+[356.16-356.32] of
+[356.32-356.64] the
+[356.64-357.68] exhale
+[357.68-357.92] to
+[357.92-358.24] the
+[358.24-359.68] inhale,
+[359.68-360.24] back
+[360.24-360.40] to
+[360.40-360.72] the
+[360.72-361.60] exhale,
+[361.60-361.92] and
+[361.92-362.16] a
+[362.16-363.04] circular
+[363.04-364.48] motion.
+[364.48-364.96] Never
+[364.96-365.92] forcing
+[365.92-369.20] anything.  <<word spans 3.3s of silence>>
+[369.20-369.92] Beautiful
+[369.92-370.16] and
+[370.16-370.48] just
+[370.48-371.36] continue
+[371.36-371.68] with
+[371.68-372.00] this
+[372.00-373.36] breath.
+[373.36-374.08] Continue
+[374.08-374.88] letting
+[374.88-376.00] go
+[376.00-376.32] and
+[376.32-377.52] enjoy
+[377.52-377.76] this
+[377.76-462.16] journey.  <<word spans 84.4s of silence>>
+[462.16-463.04] Beautiful
+[463.04-463.44] work
+[463.44-464.40] everyone.
+[464.40-464.80] You're
+[464.80-465.04] all
+[465.04-465.36] doing
+[465.36-465.60] an
+[465.60-466.40] amazing
+[466.40-467.68] job.
+[467.68-468.16] Just
+[468.16-468.96] continue
+[468.96-469.04] with
+[469.04-469.68] these
+[469.68-470.40] connected
+[470.40-471.68] breaths
+[471.68-472.00] and
+[472.00-472.32] see
+[472.32-472.48] if
+[472.48-472.72] you
+[472.72-472.96] can
+[472.96-473.60] fully
+[473.60-474.16] trust
+[474.16-474.48] the
+[474.48-475.92] process
+[475.92-476.24] and
+[476.24-477.12] continue
+[477.12-477.44] to
+[477.44-477.76] let
+[477.76-603.60] go.  <<word spans 125.8s of silence>>
+[603.60-604.64] Already
+[604.64-604.88] a
+[604.88-605.20] few
+[605.20-605.84] minutes
+[605.84-606.24] into
+[606.24-606.48] this
+[606.48-607.20] breathing
+[607.20-608.64] journey
+[608.64-608.96] with
+[608.96-609.28] these
+[609.28-609.92] nice
+[609.92-610.64] low
+[610.64-611.44] connected
+[611.44-613.44] breast  <<word spans 2.0s of silence>>
+[613.44-614.40] breathing
+[614.40-614.72] in
+[614.72-615.04] the
+[615.04-616.32] good
+[616.32-617.12] letting
+[617.12-617.44] go
+[617.44-617.76] on
+[617.76-618.08] the
+[618.08-619.52] exhale
+[619.52-620.56] inhaling
+[620.56-620.96] some
+[620.96-621.84] gratitude
+[621.84-622.16] and
+[622.16-623.92] joy
+[623.92-625.60] beautiful.
+[625.60-626.08] We're
+[626.08-626.40] about
+[626.40-627.20] halfway
+[627.20-628.08] done
+[628.08-628.40] with
+[628.40-628.72] this
+[628.72-628.96] first
+[628.96-629.20] part
+[629.20-629.36] of
+[629.36-629.60] the
+[629.60-631.04] journey.
+[631.04-631.52] Just
+[631.52-632.16] continue
+[632.16-633.68] trusting
+[633.68-634.00] and
+[634.00-634.96] continue
+[634.96-635.28] to
+[635.28-747.76] enjoy.  <<word spans 112.5s of silence>>
+[747.76-748.32] Just
+[748.32-748.48] a
+[748.48-748.88] few
+[748.88-749.12] more
+[749.12-749.52] minutes
+[749.52-749.84] of
+[749.84-750.80] disconnected
+[750.80-751.68] breathing
+[751.68-752.08] before
+[752.08-752.32] we
+[752.32-752.48] go
+[752.48-752.72] into
+[752.72-752.96] a
+[752.96-753.52] gentle
+[753.52-755.44] raffle
+[755.44-755.76] so
+[755.76-756.08] just
+[756.08-757.04] continue
+[757.04-757.92] connecting
+[757.92-758.16] with
+[758.16-759.36] yourself
+[759.36-760.24] letting
+[760.24-761.44] go
+[761.44-761.76] and
+[761.76-762.72] feeling
+[762.72-763.52] everything
+[763.52-763.84] that
+[763.84-764.24] needs
+[764.24-764.48] to
+[764.48-764.80] be
+[764.80-766.40] felt
+[766.40-766.64] you
+[766.64-767.20] are
+[767.20-768.24] okay,
+[768.24-768.56] and
+[768.56-768.72] you
+[768.72-769.04] were
+[769.04-849.76] safe.  <<word spans 80.7s of silence>>
+[849.76-850.56] Beautiful
+[850.56-850.96] work
+[850.96-851.28] my
+[851.28-852.24] friend.
+[852.24-852.64] We're
+[852.64-852.96] gonna
+[852.96-853.44] finish
+[853.44-853.68] the
+[853.68-854.00] first
+[854.00-854.16] part
+[854.16-854.24] of
+[854.24-854.48] the
+[854.48-855.04] journey
+[855.04-855.28] with
+[855.28-855.52] a
+[855.52-855.76] bit
+[855.76-856.40] faster
+[856.40-857.60] breathing
+[857.60-857.92] in
+[857.92-858.56] three,
+[858.56-859.36] two,
+[859.36-898.96] four.  <<word spans 39.6s of silence>>
+[898.96-899.28] All
+[899.28-899.76] right,
+[899.76-900.08] just
+[900.08-900.24] a
+[900.24-900.80] few
+[900.80-901.52] more
+[901.52-902.64] disconnected
+[902.64-913.04] breaths.  <<word spans 10.4s of silence>>
+[913.04-913.36] And
+[913.36-914.08] now
+[914.08-914.48] take
+[914.48-914.72] a
+[914.72-915.28] big
+[915.28-916.56] inhale
+[916.56-916.88] all
+[916.88-917.20] the
+[917.20-917.52] way
+[917.52-917.84] in
+[917.84-918.32] and
+[918.32-918.88] hold
+[918.88-919.20] this
+[919.20-919.52] at
+[919.52-919.84] the
+[919.84-921.52] top.
+[921.52-923.12] Softening,
+[923.12-923.76] relaxing
+[923.76-924.56] the
+[924.56-927.20] body  <<word spans 2.6s of silence>>
+[927.20-927.52] and
+[927.52-927.76] you
+[927.76-928.08] can
+[928.08-928.96] invite
+[928.96-929.52] in
+[929.52-930.24] feelings
+[930.24-930.56] of
+[930.56-931.44] gratitude
+[931.44-931.76] and
+[931.76-959.04] joy  <<word spans 27.3s of silence>>
+[959.04-960.08] Beautiful.
+[960.08-960.32] And
+[960.32-960.48] now
+[960.48-960.80] we'll
+[960.80-961.20] all
+[961.20-961.44] let
+[961.44-961.60] it
+[961.60-961.84] out
+[961.84-962.00] with
+[962.00-962.40] a
+[962.40-964.16] sigh.
+[964.16-964.80] Yeah.
+[964.80-965.20] Take
+[965.20-965.44] a
+[965.44-965.92] big
+[965.92-966.64] beautiful
+[966.64-967.20] breath
+[967.20-969.36] in.  <<word spans 2.2s of silence>>
+[969.36-969.68] And
+[969.68-970.00] now
+[970.00-970.24] to
+[970.24-970.64] move
+[970.64-970.96] some
+[970.96-971.68] energy.
+[971.68-972.08] We'll
+[972.08-972.40] let
+[972.40-972.72] it
+[972.72-973.20] out
+[973.20-973.44] with
+[973.44-973.68] an
+[973.68-996.00] aw.  <<word spans 22.3s of silence>>
+[996.00-996.56] Then
+[996.56-996.88] right
+[996.88-997.20] back
+[997.20-997.68] into
+[997.68-998.00] the
+[998.00-1001.76] breathing.  <<word spans 3.8s of silence>>
+[1001.76-1003.04] In
+[1003.04-1003.68] ow
+[1003.68-1004.96] beautiful
+[1004.96-1006.00] relaxed
+[1006.00-1007.36] exhale
+[1007.36-1007.60] and
+[1007.60-1007.92] I
+[1007.92-1008.16] know
+[1008.16-1008.48] the
+[1008.48-1009.28] sensations
+[1009.28-1009.60] by
+[1009.60-1009.92] now
+[1009.92-1010.32] might
+[1010.32-1010.64] be
+[1010.64-1010.96] very
+[1010.96-1012.16] strong.
+[1012.16-1012.56] Just
+[1012.56-1013.12] remind
+[1013.12-1013.76] yourself
+[1013.76-1014.00] that
+[1014.00-1014.24] you
+[1014.24-1014.40] are
+[1014.40-1014.64] in
+[1014.64-1016.32] control.
+[1016.32-1016.56] You
+[1016.56-1016.72] are
+[1016.72-1017.20] allowed
+[1017.20-1017.44] to
+[1017.44-1017.68] go
+[1017.68-1017.92] as
+[1017.92-1018.40] deep
+[1018.40-1018.64] as
+[1018.64-1018.88] you
+[1018.88-1019.20] would
+[1019.20-1020.08] like.
+[1020.08-1020.40] So
+[1020.40-1020.96] just
+[1020.96-1021.20] know
+[1021.20-1021.44] that
+[1021.44-1021.68] you
+[1021.68-1022.00] are
+[1022.00-1022.48] safe
+[1022.48-1022.72] and
+[1022.72-1022.96] that
+[1022.96-1023.12] you
+[1023.12-1023.44] are
+[1023.44-1024.56] okay
+[1024.56-1024.88] and
+[1024.88-1025.84] continue
+[1025.84-1026.16] to
+[1026.16-1027.12] enjoy
+[1027.12-1027.36] the
+[1027.36-1243.92] journey.  <<word spans 216.6s of silence>>
+[1243.92-1245.28] Beautiful.
+[1245.28-1245.60] We
+[1245.60-1245.84] just
+[1245.84-1246.16] have
+[1246.16-1246.64] five
+[1246.64-1246.88] more
+[1246.88-1247.36] minutes
+[1247.36-1247.68] of
+[1247.68-1247.92] this
+[1247.92-1248.48] connected
+[1248.48-1249.52] breathing.
+[1249.52-1249.76] So
+[1249.76-1250.16] there's
+[1250.08-1250.32] just
+[1250.32-1250.56] a
+[1250.56-1250.88] little
+[1250.88-1251.20] more
+[1251.20-1251.52] work
+[1251.52-1251.84] to
+[1251.84-1253.36] do.
+[1253.36-1254.16] Continue
+[1254.16-1254.80] allowing
+[1254.80-1255.60] yourself
+[1255.60-1255.92] to
+[1255.92-1257.84] feel
+[1257.84-1258.32] and
+[1258.32-1258.64] to
+[1258.64-1359.20] be.  <<word spans 100.6s of silence>>
+[1359.20-1360.08] Alright,
+[1360.08-1360.48] now
+[1360.48-1360.88] we're
+[1360.88-1361.28] gonna
+[1361.28-1361.60] go
+[1361.60-1362.24] into
+[1362.24-1362.96] another
+[1362.96-1363.92] vibrational
+[1363.92-1364.56] law
+[1364.56-1364.80] where
+[1364.80-1364.96] the
+[1364.96-1365.28] idea
+[1365.28-1365.44] is
+[1365.44-1365.52] the
+[1365.52-1366.40] move
+[1366.40-1366.72] some
+[1366.72-1368.00] energy
+[1368.00-1368.32] and
+[1368.32-1368.48] to
+[1368.48-1368.88] help
+[1368.88-1369.12] us
+[1369.12-1369.36] go
+[1369.36-1370.88] deeper.
+[1370.88-1371.20] So
+[1371.20-1371.60] it's
+[1371.60-1371.92] all
+[1371.92-1372.24] take
+[1372.24-1372.48] a
+[1372.48-1372.88] big
+[1372.88-1373.52] breath
+[1373.52-1374.32] in
+[1374.32-1374.56] and
+[1374.56-1374.88] then
+[1374.88-1375.44] exhale
+[1375.44-1375.68] with
+[1375.68-1375.92] an
+[1375.92-1391.84] uh  <<word spans 15.9s of silence>>
+[1391.84-1392.16] And
+[1392.16-1392.72] right
+[1392.72-1393.04] back
+[1393.04-1393.60] into
+[1393.60-1393.84] the
+[1393.84-1394.56] connected
+[1394.56-1400.56] breathing.  <<word spans 6.0s of silence>>
+[1400.56-1401.60] Relaxing
+[1401.60-1401.92] the
+[1401.92-1403.28] exhale.
+[1403.28-1404.24] Relaxing
+[1404.24-1404.40] the
+[1404.40-1405.84] body
+[1405.84-1406.16] and
+[1406.16-1407.04] trusting
+[1407.04-1407.36] the
+[1407.36-1529.20] breath.  <<word spans 121.8s of silence>>
+[1529.20-1529.52] All
+[1529.52-1529.92] right,
+[1529.92-1530.16] just
+[1530.16-1530.40] a
+[1530.40-1530.88] few
+[1530.88-1531.60] more
+[1531.60-1532.08] deep
+[1532.08-1536.00] breaths.  <<word spans 3.9s of silence>>
+[1536.00-1536.32] And
+[1536.32-1536.64] now
+[1536.64-1536.96] we're
+[1536.96-1537.28] gonna
+[1537.28-1537.92] begin
+[1537.92-1538.24] to
+[1538.24-1538.88] slow
+[1538.88-1539.20] it
+[1539.20-1540.00] down,
+[1540.00-1540.48] taking
+[1540.48-1540.72] an
+[1540.72-1542.72] inhale,  <<word spans 2.0s of silence>>
+[1542.72-1543.84] relax,
+[1543.84-1544.48] exhale
+[1544.48-1544.72] at
+[1544.72-1544.96] the
+[1544.96-1546.00] mouth,
+[1546.00-1570.96] in  <<word spans 25.0s of silence>>
+[1570.96-1571.28] All
+[1571.28-1571.76] right,
+[1571.76-1572.08] now
+[1572.08-1572.48] we're
+[1572.40-1572.64] gonna
+[1572.64-1573.04] begin
+[1573.04-1573.20] to
+[1573.20-1574.08] extend
+[1574.08-1574.40] the
+[1574.40-1575.76] exhale.
+[1575.76-1576.24] Long
+[1576.24-1576.88] exhale
+[1576.88-1577.20] out
+[1577.20-1577.44] the
+[1577.44-1579.04] mouth.
+[1579.04-1581.04] Beautiful.  <<word spans 2.0s of silence>>
+[1581.04-1581.84] Inhale
+[1581.84-1582.24] through
+[1582.24-1582.56] the
+[1582.56-1584.72] nose.  <<word spans 2.2s of silence>>
+[1584.72-1585.84] Relax.
+[1585.84-1586.16] Long
+[1586.16-1587.04] exhale
+[1587.04-1587.28] out
+[1587.28-1587.52] the
+[1587.52-1591.60] mouth.  <<word spans 4.1s of silence>>
+[1591.60-1592.32] Another
+[1592.32-1592.88] inhale
+[1592.88-1593.28] through
+[1593.28-1593.60] the
+[1593.60-1595.68] nose.  <<word spans 2.1s of silence>>
+[1595.68-1596.88] Relax
+[1596.88-1597.44] long
+[1597.44-1598.64] exhale.
+[1598.64-1599.44] Feeling
+[1599.44-1599.68] a
+[1599.68-1600.24] sense
+[1600.24-1600.48] of
+[1600.48-1604.48] appreciation.  <<word spans 4.0s of silence>>
+[1604.48-1607.20] Inhale,  <<word spans 2.7s of silence>>
+[1607.20-1608.32] long
+[1608.32-1609.28] exhale,
+[1609.28-1610.00] feeling
+[1610.00-1614.88] grateful.  <<word spans 4.9s of silence>>
+[1614.88-1616.88] Beautiful.  <<word spans 2.0s of silence>>
+[1616.88-1617.36] Just
+[1617.36-1617.84] allow
+[1617.84-1618.16] your
+[1618.16-1618.96] breathing
+[1618.96-1619.28] to
+[1619.28-1619.92] return
+[1619.92-1620.48] to
+[1620.48-1620.80] its
+[1620.80-1621.28] normal
+[1621.28-1622.96] rhythm.
+[1622.96-1624.00] Gently
+[1624.00-1624.32] in
+[1624.32-1624.64] and
+[1624.64-1624.88] out
+[1624.88-1625.12] through
+[1625.12-1625.28] the
+[1625.28-1628.32] nose.  <<word spans 3.0s of silence>>
+[1628.32-1628.64] No
+[1628.64-1629.20] more
+[1629.20-1630.88] activation.
+[1630.88-1631.20] No
+[1631.20-1631.52] more
+[1631.52-1631.92] deep
+[1631.92-1634.16] breathing.  <<word spans 2.2s of silence>>
+[1634.16-1634.48] This
+[1634.48-1634.80] is
+[1634.80-1635.12] the
+[1635.12-1635.44] time
+[1635.44-1635.76] for
+[1635.76-1638.48] integration.  <<word spans 2.7s of silence>>
+[1638.48-1638.80] And
+[1638.80-1639.12] this
+[1639.12-1639.44] is
+[1639.44-1639.76] where
+[1639.76-1640.40] deep
+[1640.40-1641.52] insights,
+[1641.52-1642.40] profound
+[1642.40-1644.08] realizations,
+[1644.08-1644.88] emotional
+[1644.88-1645.76] releases
+[1645.76-1646.08] can
+[1646.08-1648.72] happen.  <<word spans 2.6s of silence>>
+[1648.72-1649.20] So
+[1649.20-1649.52] just
+[1649.52-1650.24] remain
+[1650.24-1650.56] where
+[1650.56-1650.88] you
+[1650.88-1654.64] are.  <<word spans 3.8s of silence>>
+[1654.64-1655.36] Enjoy
+[1655.36-1655.60] this
+[1655.60-1655.92] time
+[1655.92-1656.16] with
+[1656.16-1657.84] yourself.
+[1657.84-1658.16] And
+[1658.16-1658.72] we'll
+[1658.72-1659.04] come
+[1659.04-1659.36] back
+[1659.36-1659.60] in
+[1659.60-1659.84] a
+[1659.84-1660.32] few
+[1660.32-1660.96] minutes
+[1660.96-1661.44] with
+[1661.44-1661.76] some
+[1661.76-1662.64] guided
+[1662.64-1665.20] affirmations  <<word spans 2.6s of silence>>
+[1665.20-1665.52] where
+[1665.52-1665.68] we
+[1665.68-1666.00] can
+[1666.00-1666.64] tap
+[1666.64-1667.12] into
+[1667.12-1667.76] deep
+[1667.76-1668.64] beautiful
+[1668.64-1669.20] states
+[1669.20-1669.52] of
+[1669.52-1671.60] gratitude  <<word spans 2.1s of silence>>
+[1671.60-1671.92] so
+[1671.92-1672.24] just
+[1672.24-1673.04] remain
+[1673.04-1673.36] where
+[1673.36-1673.68] you
+[1673.68-1674.32] are
+[1674.32-1674.64] and
+[1674.64-1907.84] enjoy  <<word spans 233.2s of silence>>
+[1907.84-1908.48] And
+[1908.48-1909.12] now
+[1909.12-1909.44] with
+[1909.44-1909.76] our
+[1909.76-1910.32] heart
+[1910.32-1910.56] and
+[1910.56-1910.72] our
+[1910.72-1912.24] subconscious
+[1912.24-1912.88] mind
+[1912.88-1913.76] fully
+[1913.76-1915.20] open,
+[1915.20-1915.52] I
+[1915.52-1916.16] invite
+[1916.16-1916.80] you
+[1916.80-1917.12] to
+[1917.12-1917.92] repeat
+[1917.92-1918.24] some
+[1918.24-1919.28] mantras
+[1919.28-1919.52] or
+[1919.52-1919.84] some
+[1919.84-1922.48] affirmations  <<word spans 2.6s of silence>>
+[1922.48-1922.80] and
+[1922.80-1923.28] allow
+[1923.28-1923.52] them
+[1923.52-1923.84] to
+[1923.84-1924.56] sink
+[1924.56-1925.28] deeply
+[1925.28-1925.76] within
+[1925.76-1926.08] your
+[1926.08-1928.48] being.  <<word spans 2.4s of silence>>
+[1928.48-1928.80] So
+[1928.80-1929.12] you
+[1929.12-1929.36] can
+[1929.36-1930.24] repeat
+[1930.24-1930.56] and
+[1930.56-1930.88] you
+[1930.88-1931.20] could
+[1931.20-1932.16] feel
+[1932.16-1932.80] after
+[1932.80-1936.24] me.  <<word spans 3.4s of silence>>
+[1936.24-1936.72] I'm
+[1936.72-1936.88] at
+[1936.88-1937.68] peace
+[1937.68-1938.00] with
+[1938.00-1938.88] myself
+[1938.88-1939.36] and
+[1939.36-1939.68] the
+[1939.68-1940.16] world
+[1940.16-1940.96] around
+[1940.96-1942.96] me.  <<word spans 2.0s of silence>>
+[1942.96-1943.52] I'm
+[1943.52-1943.84] at
+[1943.84-1944.40] peace
+[1944.40-1944.72] with
+[1944.72-1945.60] myself
+[1945.60-1945.92] in
+[1945.92-1946.24] the
+[1946.24-1946.88] world
+[1946.88-1947.68] around
+[1947.68-1957.12] me.  <<word spans 9.4s of silence>>
+[1957.12-1957.44] I
+[1957.44-1958.00] am
+[1958.00-1958.88] grateful
+[1958.88-1959.20] for
+[1959.20-1959.44] the
+[1959.44-1960.32] abundance
+[1960.32-1960.64] in
+[1960.64-1960.96] my
+[1960.96-1963.04] life.  <<word spans 2.1s of silence>>
+[1963.04-1963.60] I
+[1963.60-1963.92] am
+[1963.92-1964.80] grateful
+[1964.80-1965.04] for
+[1965.04-1965.28] the
+[1965.28-1966.24] abundance
+[1966.24-1966.56] in
+[1966.56-1966.88] my
+[1966.88-1977.20] life.  <<word spans 10.3s of silence>>
+[1977.20-1977.52] I
+[1977.52-1977.84] am
+[1977.84-1978.72] worthy
+[1978.72-1979.04] of
+[1979.04-1979.60] love
+[1979.60-1979.92] and
+[1979.92-1984.40] happiness.  <<word spans 4.5s of silence>>
+[1984.40-1984.72] I
+[1984.72-1985.04] am
+[1985.04-1985.92] worthy
+[1985.92-1986.24] of
+[1986.24-1986.88] love
+[1986.88-1987.20] and
+[1987.20-1996.16] happiness.  <<word spans 9.0s of silence>>
+[1996.16-1996.72] I
+[1996.72-1997.28] trust
+[1997.28-1997.60] the
+[1997.60-1998.24] divine
+[1998.24-1999.04] wisdom
+[1999.04-1999.68] within
+[1999.68-2002.32] me.  <<word spans 2.6s of silence>>
+[2002.32-2002.64] I
+[2002.64-2003.44] trust
+[2003.44-2003.68] the
+[2003.68-2004.40] divine
+[2004.40-2005.20] wisdom
+[2005.20-2005.84] within
+[2005.84-2011.52] me.  <<word spans 5.7s of silence>>
+[2011.52-2012.16] So
+[2012.16-2013.12] allow
+[2013.12-2013.44] these
+[2013.44-2014.32] affirmations
+[2014.32-2014.56] and
+[2014.56-2016.16] mantras,
+[2016.16-2016.72] whatever
+[2016.72-2017.44] mantras
+[2017.44-2017.60] you
+[2017.60-2017.76] want
+[2017.76-2018.00] to
+[2018.00-2018.64] invite
+[2018.64-2019.60] in,
+[2019.60-2019.92] to
+[2019.92-2020.56] sink
+[2020.56-2020.96] deep
+[2020.96-2021.44] within
+[2021.44-2021.68] your
+[2021.68-2023.76] subconscious,  <<word spans 2.1s of silence>>
+[2023.76-2024.88] rewiring
+[2024.88-2025.12] the
+[2025.12-2025.44] way
+[2025.44-2025.76] you
+[2025.76-2026.08] think
+[2026.08-2026.40] and
+[2026.40-2026.64] the
+[2026.64-2026.96] way
+[2026.96-2027.28] you
+[2027.28-2028.80] feel
+[2028.80-2029.84] creating
+[2029.84-2030.08] a
+[2030.08-2030.56] new
+[2030.56-2033.36] reality  <<word spans 2.8s of silence>>
+[2033.36-2033.68] and
+[2033.68-2034.40] continue
+[2034.40-2035.28] repeating
+[2035.28-2035.60] and
+[2035.60-2039.04] feeling  <<word spans 3.4s of silence>>
+[2039.04-2039.28] and
+[2039.28-2039.60] I'll
+[2039.60-2039.84] come
+[2039.84-2040.08] back
+[2040.08-2040.24] in
+[2040.24-2040.40] a
+[2040.40-2040.72] few
+[2040.72-2042.48] minutes
+[2042.48-2042.80] to
+[2042.80-2043.36] close
+[2043.36-2043.60] out
+[2043.60-2043.92] this
+[2043.92-2497.92] journey.  <<word spans 454.0s of silence>>
+[2497.92-2498.56] And
+[2498.56-2499.20] very
+[2499.20-2502.72] gently  <<word spans 3.5s of silence>>
+[2502.72-2503.36] coming
+[2503.36-2504.00] back
+[2504.00-2504.64] into
+[2504.64-2504.96] this
+[2504.96-2509.36] body.  <<word spans 4.4s of silence>>
+[2509.36-2509.76] The
+[2509.76-2510.32] sense
+[2510.32-2510.64] of
+[2510.64-2512.40] appreciation,
+[2512.40-2519.36] gratitude.  <<word spans 7.0s of silence>>
+[2519.36-2520.00] Coming
+[2520.00-2520.32] back
+[2520.32-2520.64] into
+[2520.64-2520.88] the
+[2520.88-2521.28] space
+[2521.28-2521.44] that
+[2521.44-2521.68] you're
+[2521.68-2525.84] in,  <<word spans 4.2s of silence>>
+[2525.84-2526.16] you
+[2526.16-2526.48] can
+[2526.48-2526.80] very
+[2526.80-2527.76] gently
+[2527.76-2528.40] begin
+[2528.40-2528.72] to
+[2528.72-2529.36] move
+[2529.36-2529.68] your
+[2529.68-2530.96] fingers
+[2530.96-2531.28] and
+[2531.28-2533.60] toes,  <<word spans 2.3s of silence>>
+[2533.60-2534.24] giving
+[2534.24-2535.04] thanks
+[2535.04-2535.28] for
+[2535.28-2535.52] this
+[2535.52-2535.92] body
+[2535.92-2536.24] that
+[2536.24-2536.56] we
+[2536.56-2537.12] have
+[2537.12-2537.44] and
+[2537.44-2537.76] this
+[2537.76-2541.44] life.  <<word spans 3.7s of silence>>
+[2541.44-2542.08] Truly
+[2542.08-2542.24] it
+[2542.24-2542.40] is
+[2542.40-2542.64] a
+[2542.64-2543.36] miracle
+[2543.36-2543.68] to
+[2543.68-2544.00] be
+[2544.00-2547.60] alive.  <<word spans 3.6s of silence>>
+[2547.60-2547.92] So
+[2547.92-2548.40] just
+[2548.40-2548.96] feel
+[2548.96-2549.28] that
+[2549.28-2549.84] sense
+[2549.84-2550.16] of
+[2550.16-2551.28] appreciation
+[2551.28-2551.52] for
+[2551.52-2551.84] this
+[2551.84-2555.44] life.  <<word spans 3.6s of silence>>
+[2555.44-2555.68] And
+[2555.68-2556.08] maybe
+[2556.08-2556.64] stretch
+[2556.64-2556.80] out
+[2556.80-2557.04] the
+[2557.04-2557.52] body
+[2557.52-2557.84] a
+[2557.84-2565.36] bit.  <<word spans 7.5s of silence>>
+[2565.36-2565.76] And
+[2565.76-2566.00] when
+[2566.00-2566.24] you
+[2566.24-2566.72] feel
+[2566.72-2568.08] ready,
+[2568.08-2568.40] you
+[2568.40-2568.64] can
+[2568.64-2568.96] very
+[2568.96-2569.76] slowly
+[2569.76-2570.32] move
+[2570.32-2570.56] on
+[2570.56-2570.88] to
+[2570.88-2571.20] your
+[2571.20-2571.52] right
+[2571.52-2574.24] side.  <<word spans 2.7s of silence>>
+[2574.24-2574.56] In
+[2574.56-2574.80] the
+[2574.80-2575.52] fetal
+[2575.52-2578.00] position  <<word spans 2.5s of silence>>
+[2578.00-2578.48] Giving
+[2578.48-2579.04] yourself
+[2579.04-2579.20] a
+[2579.20-2579.52] big
+[2579.52-2580.08] old
+[2580.08-2583.52] hug  <<word spans 3.4s of silence>>
+[2583.52-2583.92] lots
+[2583.92-2584.16] of
+[2584.16-2584.88] gratitude
+[2584.88-2585.12] to
+[2585.12-2586.24] yourself
+[2586.24-2587.12] showing
+[2587.12-2590.32] up  <<word spans 3.2s of silence>>
+[2590.32-2590.96] taking
+[2590.96-2591.28] time
+[2591.28-2591.60] for
+[2591.60-2610.80] yourself.  <<word spans 19.2s of silence>>
+[2610.80-2611.04] I
+[2611.04-2611.28] know
+[2611.28-2611.60] it's
+[2611.60-2612.08] all
+[2612.08-2612.40] meet
+[2612.40-2612.64] each
+[2612.64-2613.52] other
+[2613.52-2613.84] back
+[2613.84-2614.08] in
+[2614.08-2614.32] a
+[2614.32-2614.96] seated
+[2614.96-2617.12] position.  <<word spans 2.2s of silence>>
+[2617.12-2617.68] Very
+[2617.68-2618.48] gentle
+[2618.48-2637.76] movements.  <<word spans 19.3s of silence>>
+[2637.76-2638.08] And
+[2638.08-2638.24] just
+[2638.24-2638.40] to
+[2638.40-2639.60] close
+[2639.60-2639.84] the
+[2639.84-2640.56] sacred
+[2640.56-2642.40] space,
+[2642.40-2642.96] let's
+[2642.88-2643.04] just
+[2643.04-2643.28] take
+[2643.28-2643.44] a
+[2643.44-2643.92] gentle
+[2643.92-2644.56] inhale
+[2644.56-2644.96] through
+[2644.96-2645.28] the
+[2645.28-2646.56] nose
+[2646.56-2646.88] and
+[2646.88-2647.20] let
+[2647.20-2647.52] it
+[2647.52-2647.84] out
+[2647.84-2648.08] with
+[2648.08-2648.40] a
+[2648.40-2652.40] sigh.  <<word spans 4.0s of silence>>
+[2652.40-2653.04] Much
+[2653.04-2653.52] love
+[2653.52-2653.84] to
+[2653.84-2654.16] all
+[2654.16-2654.48] of
+[2654.48-2655.12] you
+[2655.12-2655.44] for
+[2655.44-2655.76] going
+[2655.76-2655.92] on
+[2655.92-2656.16] this
+[2656.16-2656.64] breathing
+[2656.64-2657.20] journey
+[2657.20-2659.36] together.  <<word spans 2.2s of silence>>
+[2659.36-2659.76] Feel
+[2659.76-2660.16] free
+[2660.16-2660.32] to
+[2660.32-2660.80] share
+[2660.80-2661.04] your
+[2661.04-2661.68] experience
+[2661.68-2661.84] in
+[2661.84-2662.08] the
+[2662.08-2662.72] comments
+[2662.72-2664.32] below.
+[2664.32-2664.80] Know
+[2664.80-2665.12] that
+[2665.12-2665.36] this
+[2665.36-2666.08] community
+[2666.08-2666.24] is
+[2666.24-2666.64] always
+[2666.64-2666.96] here
+[2666.96-2667.28] for
+[2667.28-2670.16] you.  <<word spans 2.9s of silence>>
+[2670.16-2670.80] Much
+[2670.80-2671.04] love
+[2671.04-2671.28] to
+[2671.28-2671.60] all
+[2671.60-2671.92] of
+[2671.92-2672.96] you.
+[2672.96-2673.60] Remember
+[2673.60-2673.84] to
+[2673.84-2674.96] breathe
+[2674.96-2675.28] and
+[2675.28-2675.92] remember
+[2675.92-2676.24] to
+[2676.24-2677.92] laugh
+[2677.92-2690.64] peace,  <<word spans 12.7s of silence>>
+[2690.64-2690.72] you
+[2690.64-2690.72] can't
+[2690.64-2690.72] be
+[2690.64-2690.72] able
+[2690.64-2690.72] to
+[2690.64-2690.72] do
+[2690.64-2690.80] that.
+
+Now produce the JSON object. Do not include any text outside the object.
+
+─── stdout (0 bytes) ───
+
+
+─── stderr (23395 bytes) ───
+[91m[1mError: [0mConfiguration is invalid at /Users/djesys/.config/opencode/opencode.json
+↳ Missing key provider.ppq.models.grok-4.20.limit.output
+↳ Missing key provider.ppq.models.gpt-5.4-nano.limit.output
+↳ Missing key provider.ppq.models.gpt-5.4-mini.limit.output
+↳ Missing key provider.ppq.models.gpt-5.3-chat.limit.output
+↳ Missing key provider.ppq.models.gpt-5.3-codex.limit.output
+↳ Missing key provider.ppq.models.claude-sonnet-4.6.limit.output
+↳ Missing key provider.ppq.models.gemini-3-flash-preview.limit.output
+↳ Missing key provider.ppq.models.claude-haiku-4.5.limit.output
+↳ Missing key provider.ppq.models.auto.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-v4-pro.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-v4-flash.limit.output
+↳ Missing key provider.ppq.models.inclusionai/ling-2.6-1t.limit.output
+↳ Missing key provider.ppq.models.tencent/hy3-preview.limit.output
+↳ Missing key provider.ppq.models.xiaomi/mimo-v2.5-pro.limit.output
+↳ Missing key provider.ppq.models.xiaomi/mimo-v2.5.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.4-image-2.limit.output
+↳ Missing key provider.ppq.models.inclusionai/ling-2.6-flash.limit.output
+↳ Missing key provider.ppq.models.~anthropic/claude-opus-latest.limit.output
+↳ Missing key provider.ppq.models.moonshotai/kimi-k2.6.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.6-fast.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-5.1.limit.output
+↳ Missing key provider.ppq.models.google/gemma-4-26b-a4b-it.limit.output
+↳ Missing key provider.ppq.models.google/gemma-4-31b-it.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.6-plus.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-5v-turbo.limit.output
+↳ Missing key provider.ppq.models.arcee-ai/trinity-large-thinking.limit.output
+↳ Missing key provider.ppq.models.x-ai/grok-4.20-multi-agent.limit.output
+↳ Missing key provider.ppq.models.google/lyria-3-pro-preview.limit.output
+↳ Missing key provider.ppq.models.google/lyria-3-clip-preview.limit.output
+↳ Missing key provider.ppq.models.kwaipilot/kat-coder-pro-v2.limit.output
+↳ Missing key provider.ppq.models.rekaai/reka-edge.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-m2.7.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-small-2603.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-5-turbo.limit.output
+↳ Missing key provider.ppq.models.nvidia/nemotron-3-super-120b-a12b.limit.output
+↳ Missing key provider.ppq.models.bytedance-seed/seed-2.0-lite.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-9b.limit.output
+↳ Missing key provider.ppq.models.inception/mercury-2.limit.output
+↳ Missing key provider.ppq.models.google/gemini-3.1-flash-lite-preview.limit.output
+↳ Missing key provider.ppq.models.bytedance-seed/seed-2.0-mini.limit.output
+↳ Missing key provider.ppq.models.google/gemini-3.1-flash-image-preview.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-35b-a3b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-27b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-122b-a10b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-flash-02-23.limit.output
+↳ Missing key provider.ppq.models.liquid/lfm-2-24b-a2b.limit.output
+↳ Missing key provider.ppq.models.google/gemini-3.1-pro-preview-customtools.limit.output
+↳ Missing key provider.ppq.models.aion-labs/aion-2.0.limit.output
+↳ Missing key provider.ppq.models.google/gemini-3.1-pro-preview.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-plus-02-15.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-397b-a17b.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-m2.5.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-5.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-max-thinking.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.6.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-coder-next.limit.output
+↳ Missing key provider.ppq.models.stepfun/step-3.5-flash.limit.output
+↳ Missing key provider.ppq.models.moonshotai/kimi-k2.5.limit.output
+↳ Missing key provider.ppq.models.upstage/solar-pro-3.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-m2-her.limit.output
+↳ Missing key provider.ppq.models.writer/palmyra-x5.limit.output
+↳ Missing key provider.ppq.models.liquid/lfm-2.5-1.2b-thinking.limit.output
+↳ Missing key provider.ppq.models.liquid/lfm-2.5-1.2b-instruct.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-audio.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-audio-mini.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4.7-flash.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.2-codex.limit.output
+↳ Missing key provider.ppq.models.bytedance-seed/seed-1.6-flash.limit.output
+↳ Missing key provider.ppq.models.bytedance-seed/seed-1.6.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-m2.1.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4.7.limit.output
+↳ Missing key provider.ppq.models.xiaomi/mimo-v2-flash.limit.output
+↳ Missing key provider.ppq.models.nvidia/nemotron-3-nano-30b-a3b.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.2-chat.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.2-pro.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.2.limit.output
+↳ Missing key provider.ppq.models.mistralai/devstral-2512.limit.output
+↳ Missing key provider.ppq.models.relace/relace-search.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4.6v.limit.output
+↳ Missing key provider.ppq.models.essentialai/rnj-1-instruct.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.1-codex-max.limit.output
+↳ Missing key provider.ppq.models.amazon/nova-2-lite-v1.limit.output
+↳ Missing key provider.ppq.models.mistralai/ministral-14b-2512.limit.output
+↳ Missing key provider.ppq.models.mistralai/ministral-8b-2512.limit.output
+↳ Missing key provider.ppq.models.mistralai/ministral-3b-2512.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-large-2512.limit.output
+↳ Missing key provider.ppq.models.arcee-ai/trinity-mini.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-v3.2.limit.output
+↳ Missing key provider.ppq.models.prime-intellect/intellect-3.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.5.limit.output
+↳ Missing key provider.ppq.models.allenai/olmo-3-32b-think.limit.output
+↳ Missing key provider.ppq.models.google/gemini-3-pro-image-preview.limit.output
+↳ Missing key provider.ppq.models.deepcogito/cogito-v2.1-671b.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.1.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.1-chat.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.1-codex.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.1-codex-mini.limit.output
+↳ Missing key provider.ppq.models.moonshotai/kimi-k2-thinking.limit.output
+↳ Missing key provider.ppq.models.amazon/nova-premier-v1.limit.output
+↳ Missing key provider.ppq.models.perplexity/sonar-pro-search.limit.output
+↳ Missing key provider.ppq.models.mistralai/voxtral-small-24b-2507.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-oss-safeguard-20b.limit.output
+↳ Missing key provider.ppq.models.nvidia/nemotron-nano-12b-v2-vl.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-m2.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-vl-32b-instruct.limit.output
+↳ Missing key provider.ppq.models.ibm-granite/granite-4.0-h-micro.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5-image-mini.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-vl-8b-thinking.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-vl-8b-instruct.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5-image.limit.output
+↳ Missing key provider.ppq.models.openai/o3-deep-research.limit.output
+↳ Missing key provider.ppq.models.openai/o4-mini-deep-research.limit.output
+↳ Missing key provider.ppq.models.nvidia/llama-3.3-nemotron-super-49b-v1.5.limit.output
+↳ Missing key provider.ppq.models.google/gemini-2.5-flash-image.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-vl-30b-a3b-thinking.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-vl-30b-a3b-instruct.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5-pro.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4.6.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-sonnet-4.5.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-v3.2-exp.limit.output
+↳ Missing key provider.ppq.models.thedrummer/cydonia-24b-v4.1.limit.output
+↳ Missing key provider.ppq.models.relace/relace-apply-3.limit.output
+↳ Missing key provider.ppq.models.google/gemini-2.5-flash-lite-preview-09-2025.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-vl-235b-a22b-thinking.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-vl-235b-a22b-instruct.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-max.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-coder-plus.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5-codex.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-v3.1-terminus.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-coder-flash.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-next-80b-a3b-thinking.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-next-80b-a3b-instruct.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen-plus-2025-07-28:thinking.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen-plus-2025-07-28.limit.output
+↳ Missing key provider.ppq.models.nvidia/nemotron-nano-9b-v2.limit.output
+↳ Missing key provider.ppq.models.moonshotai/kimi-k2-0905.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-30b-a3b-thinking-2507.limit.output
+↳ Missing key provider.ppq.models.nousresearch/hermes-4-70b.limit.output
+↳ Missing key provider.ppq.models.nousresearch/hermes-4-405b.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-chat-v3.1.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-medium-3.1.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4.5v.limit.output
+↳ Missing key provider.ppq.models.ai21/jamba-large-1.7.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5-chat.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5-mini.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5-nano.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-oss-120b.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-oss-20b.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.1.limit.output
+↳ Missing key provider.ppq.models.mistralai/codestral-2508.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-coder-30b-a3b-instruct.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-30b-a3b-instruct-2507.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4.5.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4.5-air.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-235b-a22b-thinking-2507.limit.output
+↳ Missing key provider.ppq.models.z-ai/glm-4-32b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-coder.limit.output
+↳ Missing key provider.ppq.models.bytedance/ui-tars-1.5-7b.limit.output
+↳ Missing key provider.ppq.models.google/gemini-2.5-flash-lite.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-235b-a22b-2507.limit.output
+↳ Missing key provider.ppq.models.switchpoint/router.limit.output
+↳ Missing key provider.ppq.models.moonshotai/kimi-k2.limit.output
+↳ Missing key provider.ppq.models.cognitivecomputations/dolphin-mistral-24b-venice-edition.limit.output
+↳ Missing key provider.ppq.models.tencent/hunyuan-a13b-instruct.limit.output
+↳ Missing key provider.ppq.models.morph/morph-v3-large.limit.output
+↳ Missing key provider.ppq.models.morph/morph-v3-fast.limit.output
+↳ Missing key provider.ppq.models.baidu/ernie-4.5-vl-424b-a47b.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-small-3.2-24b-instruct.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-m1.limit.output
+↳ Missing key provider.ppq.models.google/gemini-2.5-flash.limit.output
+↳ Missing key provider.ppq.models.google/gemini-2.5-pro.limit.output
+↳ Missing key provider.ppq.models.openai/o3-pro.limit.output
+↳ Missing key provider.ppq.models.google/gemini-2.5-pro-preview.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-r1-0528.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-sonnet-4.limit.output
+↳ Missing key provider.ppq.models.google/gemma-3n-e4b-it.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-medium-3.limit.output
+↳ Missing key provider.ppq.models.google/gemini-2.5-pro-preview-05-06.limit.output
+↳ Missing key provider.ppq.models.arcee-ai/maestro-reasoning.limit.output
+↳ Missing key provider.ppq.models.arcee-ai/virtuoso-large.limit.output
+↳ Missing key provider.ppq.models.arcee-ai/coder-large.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-guard-4-12b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-30b-a3b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-8b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-14b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-32b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3-235b-a22b.limit.output
+↳ Missing key provider.ppq.models.openai/o4-mini-high.limit.output
+↳ Missing key provider.ppq.models.openai/o3.limit.output
+↳ Missing key provider.ppq.models.openai/o4-mini.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4.1.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4.1-mini.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4.1-nano.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-4-maverick.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-4-scout.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-chat-v3-0324.limit.output
+↳ Missing key provider.ppq.models.openai/o1-pro.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-small-3.1-24b-instruct.limit.output
+↳ Missing key provider.ppq.models.google/gemma-3-4b-it.limit.output
+↳ Missing key provider.ppq.models.google/gemma-3-12b-it.limit.output
+↳ Missing key provider.ppq.models.cohere/command-a.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o-mini-search-preview.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o-search-preview.limit.output
+↳ Missing key provider.ppq.models.rekaai/reka-flash-3.limit.output
+↳ Missing key provider.ppq.models.google/gemma-3-27b-it.limit.output
+↳ Missing key provider.ppq.models.thedrummer/skyfall-36b-v2.limit.output
+↳ Missing key provider.ppq.models.perplexity/sonar-reasoning-pro.limit.output
+↳ Missing key provider.ppq.models.perplexity/sonar-pro.limit.output
+↳ Missing key provider.ppq.models.perplexity/sonar-deep-research.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-saba.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-guard-3-8b.limit.output
+↳ Missing key provider.ppq.models.openai/o3-mini-high.limit.output
+↳ Missing key provider.ppq.models.aion-labs/aion-1.0.limit.output
+↳ Missing key provider.ppq.models.aion-labs/aion-1.0-mini.limit.output
+↳ Missing key provider.ppq.models.aion-labs/aion-rp-llama-3.1-8b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen2.5-vl-72b-instruct.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen-plus.limit.output
+↳ Missing key provider.ppq.models.openai/o3-mini.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-small-24b-instruct-2501.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-r1-distill-qwen-32b.limit.output
+↳ Missing key provider.ppq.models.perplexity/sonar.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-r1-distill-llama-70b.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-r1.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-01.limit.output
+↳ Missing key provider.ppq.models.microsoft/phi-4.limit.output
+↳ Missing key provider.ppq.models.sao10k/l3.1-70b-hanami-x1.limit.output
+↳ Missing key provider.ppq.models.deepseek/deepseek-chat.limit.output
+↳ Missing key provider.ppq.models.sao10k/l3.3-euryale-70b.limit.output
+↳ Missing key provider.ppq.models.openai/o1.limit.output
+↳ Missing key provider.ppq.models.cohere/command-r7b-12-2024.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3.3-70b-instruct.limit.output
+↳ Missing key provider.ppq.models.amazon/nova-lite-v1.limit.output
+↳ Missing key provider.ppq.models.amazon/nova-micro-v1.limit.output
+↳ Missing key provider.ppq.models.amazon/nova-pro-v1.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o-2024-11-20.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-large-2407.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen-2.5-coder-32b-instruct.limit.output
+↳ Missing key provider.ppq.models.thedrummer/unslopnemo-12b.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-3.5-haiku.limit.output
+↳ Missing key provider.ppq.models.anthracite-org/magnum-v4-72b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen-2.5-7b-instruct.limit.output
+↳ Missing key provider.ppq.models.inflection/inflection-3-productivity.limit.output
+↳ Missing key provider.ppq.models.inflection/inflection-3-pi.limit.output
+↳ Missing key provider.ppq.models.thedrummer/rocinante-12b.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3.2-3b-instruct.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3.2-1b-instruct.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3.2-11b-vision-instruct.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen-2.5-72b-instruct.limit.output
+↳ Missing key provider.ppq.models.cohere/command-r-plus-08-2024.limit.output
+↳ Missing key provider.ppq.models.cohere/command-r-08-2024.limit.output
+↳ Missing key provider.ppq.models.sao10k/l3.1-euryale-70b.limit.output
+↳ Missing key provider.ppq.models.nousresearch/hermes-3-llama-3.1-70b.limit.output
+↳ Missing key provider.ppq.models.nousresearch/hermes-3-llama-3.1-405b.limit.output
+↳ Missing key provider.ppq.models.sao10k/l3-lunaris-8b.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o-2024-08-06.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3.1-8b-instruct.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3.1-70b-instruct.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-nemo.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o-mini-2024-07-18.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o-mini.limit.output
+↳ Missing key provider.ppq.models.google/gemma-2-27b-it.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o-2024-05-13.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4o.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3-8b-instruct.limit.output
+↳ Missing key provider.ppq.models.meta-llama/llama-3-70b-instruct.limit.output
+↳ Missing key provider.ppq.models.mistralai/mixtral-8x22b-instruct.limit.output
+↳ Missing key provider.ppq.models.microsoft/wizardlm-2-8x22b.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4-turbo.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-3-haiku.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-large.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4-turbo-preview.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-3.5-turbo-0613.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-3.5-turbo-instruct.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-3.5-turbo-16k.limit.output
+↳ Missing key provider.ppq.models.mancer/weaver.limit.output
+↳ Missing key provider.ppq.models.undi95/remm-slerp-l2-13b.limit.output
+↳ Missing key provider.ppq.models.gryphe/mythomax-l2-13b.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-4.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-3.5-turbo.limit.output
+↳ Missing key provider.ppq.models.autoclaw.limit.output
+↳ Missing key provider.ppq.models.private/gpt-oss-120b.limit.output
+↳ Missing key provider.ppq.models.private/llama3-3-70b.limit.output
+↳ Missing key provider.ppq.models.private/qwen3-vl-30b.limit.output
+↳ Missing key provider.ppq.models.private/glm-5-1.limit.output
+↳ Missing key provider.ppq.models.private/gemma4-31b.limit.output
+↳ Missing key provider.ppq.models.private/kimi-k2-6.limit.output
+↳ Missing key provider.ppq.models.claude-opus-4.8.limit.output
+↳ Missing key provider.ppq.models.gpt-5.5-pro.limit.output
+↳ Missing key provider.ppq.models.gpt-5.5.limit.output
+↳ Missing key provider.ppq.models.nvidia/nemotron-3.5-content-safety.limit.output
+↳ Missing key provider.ppq.models.nvidia/nemotron-3-ultra-550b-a55b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.7-plus.limit.output
+↳ Missing key provider.ppq.models.minimax/minimax-m3.limit.output
+↳ Missing key provider.ppq.models.stepfun/step-3.7-flash.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.8-fast.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.7-max.limit.output
+↳ Missing key provider.ppq.models.x-ai/grok-build-0.1.limit.output
+↳ Missing key provider.ppq.models.google/gemini-3.5-flash.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.7-fast.limit.output
+↳ Missing key provider.ppq.models.perceptron/perceptron-mk1.limit.output
+↳ Missing key provider.ppq.models.inclusionai/ring-2.6-1t.limit.output
+↳ Missing key provider.ppq.models.google/gemini-3.1-flash-lite.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-chat-latest.limit.output
+↳ Missing key provider.ppq.models.x-ai/grok-4.3.limit.output
+↳ Missing key provider.ppq.models.ibm-granite/granite-4.1-8b.limit.output
+↳ Missing key provider.ppq.models.mistralai/mistral-medium-3-5.limit.output
+↳ Missing key provider.ppq.models.nvidia/nemotron-3-nano-omni-30b-a3b-reasoning.limit.output
+↳ Missing key provider.ppq.models.poolside/laguna-xs.2.limit.output
+↳ Missing key provider.ppq.models.poolside/laguna-m.1.limit.output
+↳ Missing key provider.ppq.models.~anthropic/claude-haiku-latest.limit.output
+↳ Missing key provider.ppq.models.~openai/gpt-mini-latest.limit.output
+↳ Missing key provider.ppq.models.~google/gemini-pro-latest.limit.output
+↳ Missing key provider.ppq.models.~moonshotai/kimi-latest.limit.output
+↳ Missing key provider.ppq.models.~google/gemini-flash-latest.limit.output
+↳ Missing key provider.ppq.models.~anthropic/claude-sonnet-latest.limit.output
+↳ Missing key provider.ppq.models.~openai/gpt-latest.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.5-plus-20260420.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.6-flash.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.6-35b-a3b.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.6-max-preview.limit.output
+↳ Missing key provider.ppq.models.qwen/qwen3.6-27b.limit.output
+↳ Missing key provider.ppq.models.anthropic/claude-opus-4.7.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.4-pro.limit.output
+↳ Missing key provider.ppq.models.openai/gpt-5.4.limit.output
+↳ Missing key provider.ppq.models.microsoft/phi-4-mini-instruct.limit.output
+

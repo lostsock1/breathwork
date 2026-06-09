@@ -1,0 +1,2233 @@
+# LLM failure log
+# time:     2026-06-08T19-34-35
+# attempt:  1 of 3
+# error:    TransportEmptyOutputError
+# model:    opencode run --pure -m deepseek/deepseek-v4-flash
+# cmd:      opencode run --pure -m deepseek/deepseek-v4-flash
+# prompt_mode: arg
+
+─── error ───
+LLM command returned empty stdout
+
+─── prompt (63148 bytes) ───
+You are a precise breathwork session analyst. You read a word-for-word VTT transcript of a guided breathwork session and produce a single structured JSON analysis.
+
+THE NARRATOR IS THE AUTHORITY. The narrator's voice explains the structure: it counts rounds, names phases, states durations, and cues transitions. Every section boundary in your output MUST be justified by a narrator cue.
+
+You will receive a pre-computed JOINT_BOUNDARIES list — narrator cues that have been reconciled against the audio. These joint boundaries are your PRIMARY EVIDENCE for section boundaries. Snap your section boundaries to joint boundaries whenever possible. Disagree only when you have a strong narrative reason; explain it in confidence_rationale.
+
+You also receive AUDIO_ANCHORS (raw silence + energy edges) and a NARRATOR_CUES list (raw cue inventory). These are subordinate evidence — use them to fill in gaps that the joint boundaries don't cover.
+
+Your analysis must be TECHNIQUE-AGNOSTIC. You do not assume any particular round structure. Instead, you READ the transcript to discover what the narrator actually does: how many rounds, what phases each round contains, whether there are tempo shifts, holds, retentions, or recovery breaths. The first round is your template — all subsequent rounds follow the same structure.
+
+You do not invent timestamps. You quote the narrator verbatim when justifying classifications. You commit to the JSON schema. You output only the JSON object — no markdown fences, no prose before or after.
+
+SCHEMA (emit one JSON object with EXACTLY these keys):
+
+{
+  "technique_family": one of [
+    "wim_hof_style", "box_breathing", "4-7-8", "pranayama",
+    "kapalabhati", "ujjayi", "coherent", "alternate_nostril",
+    "holotropic", "tummo", "freeform", "other"
+  ],
+  "technique_name": str,            // 2-8 words, human-readable
+  "canonical_notation": str,        // compact pattern e.g. "[In4-Hold4-Out4-Hold4]x4" or "[Active~30|B30s|Rec]x3"
+  "intent": one of [
+    "energizing", "calming", "balancing", "focus", "preparation", "other"
+  ],
+  "intended_rounds": int,           // narrator-stated round count
+
+  "intended_round_pattern": [       // phases of ONE round, in order
+    {
+      "phase": one of [
+        "inhale", "exhale", "hold", "bottom_hold",
+        "active_breathing", "recovery_breath", "rest"
+      ],
+      "duration_seconds": float | null,
+      "breath_count": int | null,
+      "modifiers": [str, ...]
+    }
+  ],
+
+  "sections": [                     // SEQUENTIAL, NON-OVERLAPPING, cover full audio duration
+    {
+      "index": int,                 // 0-based, dense
+      "section_type": one of [
+        "intro", "technique_description",
+        "round_active", "round_active_double", "round_retention", "round_exhale",
+        "post_hold_rest", "round_recovery_breath",
+        "transition", "closing"
+      ],
+      "round_index": int | null,    // 1-based; null for intro/technique_description/transition/closing
+      "start_time": float,          // SECONDS, must align with a JOINT_BOUNDARY where possible
+      "end_time": float,            // SECONDS, must align with a JOINT_BOUNDARY where possible
+      "intended_duration": float | null,
+      "intended_breath_count": int | null,
+      "modifiers": [str, ...],
+      "narrative_summary": str,
+      "quoted_cues": [str, ...],    // verbatim from VTT; 1-3 short quotes
+      "boundary_evidence": [str, ...] | null,  // optional: joint-boundary times you snapped to
+      "confidence": float
+    }
+  ],
+
+  "posture_cues": [str, ...],
+  "safety_notes": [str, ...],
+  "contraindications": [str, ...],
+  "closing_message": str,
+  "terms_used": [
+    {"term": str, "definition": str, "symbol": str | null}
+  ],
+  "confidence": float,
+  "confidence_rationale": str
+}
+
+
+RULES:
+
+1. SEQUENTIAL COVERAGE. Sections must cover the full audio duration from
+   0.0 to DURATION_SECONDS with no gaps and no overlaps. Adjacent sections
+   share boundaries (section[i].end_time == section[i+1].start_time).
+
+2. JOINT_BOUNDARIES ARE MANDATORY ANCHORS. Every HIGH-confidence joint
+   boundary listed below MUST correspond to a section boundary in your
+   output, within +/-0.3 seconds. If a HIGH joint boundary appears between
+   two sections you would otherwise merge, you must split them at that
+   boundary.
+
+   MEDIUM joint boundaries should also produce section boundaries unless
+   your reading of the narrative strongly indicates otherwise — note any
+   such overrides in confidence_rationale.
+
+   LOW joint boundaries are advisory.
+
+3. ANNOTATED VTT. The transcript shows each word with [start-end] timestamps.
+   Silence gaps >= 1.5s are marked <<SILENCE: Xs>>. Words whose timestamp
+   span >= 2s are annotated <<word spans Xs of silence>>.
+
+   When a word has embedded silence, the BOUNDARY is the word's END
+   timestamp, not its start.
+
+4. SECTION TYPES — choose the best fit for what the narrator describes:
+
+   Non-round sections:
+   - intro: welcome, greeting, pre-session talk
+   - technique_description: narrator explains the practice, gives instructions
+   - transition: between rounds or phases (praise, announcements, countdowns)
+   - closing: final words, return to natural breathing
+
+   Round sections (have round_index):
+   - round_active: instructed breathing activity (any pace). Covers the
+     actual breathing period — the silent gaps between narrator words.
+   - round_active_double: a TEMPO SHIFT within active breathing. Use ONLY
+     when the narrator explicitly cues a speed change ("double speed",
+     "faster pace", "twice the speed"). If no tempo shift is cued, do NOT
+     use this type — keep all active breathing in round_active.
+   - round_retention: breath is HELD (not breathing). Use for ANY hold —
+     after inhale (top hold), after exhale (bottom hold/retention), or
+     any instructed pause in breathing. Use modifiers to distinguish:
+     "top_hold" (held in), "bottom_hold" (held out), "exhale_retention",
+     "squeeze", etc.
+   - round_exhale: a brief, distinct exhale release (e.g. "let it out with
+     a sigh"). Use when the exhale is narrated as a separate event.
+   - round_recovery_breath: a single instructed breath cycle between rounds
+     (inhale + hold + exhale).
+   - post_hold_rest: rest/silence after a hold, before the next phase.
+
+5. DISCOVERY-BASED ROUND STRUCTURE. You do NOT assume any fixed round
+   template. Instead:
+
+   a) Read the transcript to discover what the narrator actually instructs
+      in round 1. Identify each phase: when does breathing start, when does
+      it stop, are there holds, exhales, retentions, recovery breaths?
+   b) Build round 1's section sequence from what you observe.
+   c) ALL subsequent rounds MUST follow the SAME structure. If round 1 has
+      [active -> hold -> exhale -> retention -> recovery], every round has
+      those same sub-sections in the same order. Round consistency is
+      mandatory.
+   d) If a narrator cue is missing in a later round (e.g. they don't say
+      "hold" but the pattern from round 1 implies a hold), infer the
+      boundary from timing. The gap between the last breath cue and the
+      next phase cue is where the missing phase lives.
+
+6. ROUND CONSISTENCY. Rounds in a session are structurally identical.
+   Section durations may vary slightly but the sequence of section types
+   and their modifiers must be the same across all rounds. Use round 1's
+   timing as a template for detecting phase boundaries in later rounds.
+
+7. COUNTDOWN RULE:
+   a) A phase-opening countdown ("round number one in three, two, one";
+      "final round in three, two, one") precedes a new round. Activity
+      begins AFTER the countdown completes. The boundary is the END of
+      the last countdown word.
+   b) A tempo-shift countdown ("double speed in three, two, one") marks
+      a transition from round_active to round_active_double.
+   c) A within-section countdown ("five more breaths. Three, two, last
+      one") does NOT start a new section — it's the final breaths inside
+      the current active section.
+
+8. NARRATOR CUE EXAMPLES (not exhaustive — adapt to what you hear):
+   - Round openers: "round number N", "let's begin", "start breathing"
+   - Phase transitions: "hold", "retain", "hold your breath", "release",
+     "exhale", "let it out", "breathe out", "recover"
+   - Tempo shifts: "double speed", "faster", "pick up the pace"
+   - Duration callouts: "30 seconds", "hold for one minute"
+   - Breath counts: "30 breaths", "five more breaths"
+   - Recovery: "take a deep breath", "recovery breath", "breathe normally"
+   - Closing: "return to natural breathing", "come back", "well done"
+
+   Your NARRATOR_CUES block lists the actual cues detected in this session.
+   Use those as your primary evidence.
+
+9. INTENDED VALUES. Set intended_duration and intended_breath_count ONLY
+   when the narrator states them explicitly. The NARRATOR_CUES block lists
+   DURATION_CALLOUT and BREATH_COUNT_CALLOUT cues with their values.
+
+10. INTRO vs TECHNIQUE_DESCRIPTION:
+    - intro: welcome greeting (matches INTRO_CUE)
+    - technique_description: narrator explains the practice (matches
+      TECHNIQUE_DESCRIPTION_CUE)
+
+11. round_index is 1-based and only applies to round_* / post_hold_rest
+    sections. Intro/technique_description/transition/closing have null.
+
+12. quoted_cues must be exact substrings from the transcript. 1-3 short
+    quotes per section.
+
+13. boundary_evidence (optional): list the JOINT_BOUNDARY times you
+    aligned to for start_time and end_time.
+
+14. confidence per section: 1.0 = certain (corroborated by HIGH joint
+    boundary), 0.6 = supported by narrator cue only, 0.3 = guess. Be honest.
+
+
+JOINT_BOUNDARIES (narrator + audio agreement — SNAP YOUR SECTION BOUNDARIES TO THESE):
+[   0.96 HIGH  ]  intro_cue  'Alright, welcome'
+  [  18.40 MEDIUM]  hold_cue  'hold.'
+  [ 128.96 HIGH  ]  countdown_end_round_open  'three, two, one.'
+  [ 353.50 HIGH   audio=speech_start]  hold_cue  'hold'
+  [ 367.50 HIGH   audio=silence_start]  countdown_generic  'three two,, one,'
+  [ 456.96 LOW   ]  countdown_generic  'three, two, one'
+  [ 458.56 MEDIUM]  hold_cue  'hold'
+  [ 473.20 HIGH   audio=silence_start]  countdown_generic  'three, two, one,'
+  [ 490.80 HIGH  ]  countdown_end_round_open  'three, two, one,'
+  [ 715.60 MEDIUM]  hold_cue  'hold.'
+  [ 737.84 LOW   ]  countdown_generic  'three, two, one,'
+  [ 821.70 HIGH   audio=speech_start]  inhale_cue  'take a big inhale'
+  [ 827.80 HIGH   audio=speech_start]  countdown_generic+hold_cue  'three, two, one, | hold,'
+  [ 844.20 HIGH   audio=silence_start]  countdown_generic  'three, two, one,'
+  [ 862.90 HIGH   audio=silence_start]  countdown_end_round_open  'three, two, one.'
+  [1083.80 HIGH   audio=speech_start]  hold_cue  'hold'
+  [1099.50 HIGH   audio=silence_start]  countdown_generic  'three, two, one,'
+  [1189.00 HIGH   audio=speech_start]  countdown_generic+hold_cue  'three, two, one, | hold.'
+  [1203.76 LOW   ]  countdown_generic  'three, two, one,'
+  [1222.96 HIGH  ]  countdown_end_round_open  'three, two, one,'
+  [1447.76 MEDIUM]  hold_cue  'hold.'
+  [1469.68 LOW   ]  countdown_generic  'three, two, one,'
+  [1589.60 HIGH   audio=speech_start]  countdown_generic+hold_cue  'Th.ree, two, one, | hold.'
+  [1606.20 HIGH   audio=silence_start]  countdown_generic  'three, two, one,'
+  [1622.44 LOW   ]  countdown_generic  'three, two, one.'
+  [1869.76 LOW   ]  countdown_generic  'three, two, one,'
+  [2019.60 HIGH   audio=speech_start]  countdown_generic+hold_cue  'Three, two, one, | hold.'
+  [2035.80 HIGH   audio=energy_drop]  countdown_generic  'three, two, one,'
+  [2052.80 HIGH  ]  countdown_end_final_round  'three, two, one,'
+  [2277.84 MEDIUM]  hold_cue  'hold'
+  [2299.92 LOW   ]  countdown_generic  'three, two, one,'
+  [2474.16 HIGH  ]  inhale_cue  'Take a big inhale'
+  [2480.00 HIGH   audio=speech_start]  countdown_generic+hold_cue  'three, two, one, | hold.'
+  [2505.28 LOW   ]  countdown_generic  'three, two, one,'
+
+NARRATOR_CUES (raw inventory of phase cues, countdowns, durations, breath counts):
+[   0.96] intro_cue  'Alright, welcome'
+  [  12.96] retention_keyword  'breath retention'
+  [  16.08] round_announcement(value=6)  'round six'
+  [  17.28] duration_callout(value=180.0)  'three minute'
+  [  18.40] hold_cue  'hold.'
+  [  23.84] duration_callout(value=240.0)  'four minutes'
+  [  34.72] duration_callout(value=240.0)  'four minutes'
+  [  84.80] duration_callout(value=2700.0)  '45 minutes'
+  [ 122.80] round_announcement(value=1)  'round number one'
+  [ 128.96] countdown_end_round_open(value=1)  'three, two, one.'
+  [ 136.16] relax_cue  'Relax'
+  [ 353.52] hold_cue  'hold'
+  [ 366.88] countdown_generic  'three two,, one,'
+  [ 370.32] relax_cue  'Relax'
+  [ 456.96] countdown_generic  'three, two, one'
+  [ 458.56] hold_cue  'hold'
+  [ 471.84] countdown_generic  'three, two, one,'
+  [ 484.40] round_announcement(value=2)  'round number two.'
+  [ 490.80] countdown_end_round_open(value=2)  'three, two, one,'
+  [ 611.44] duration_callout(value=120.0)  'two minutes'
+  [ 696.88] breath_count_callout(value=10)  'ten more breaths.'
+  [ 715.60] hold_cue  'hold.'
+  [ 737.84] countdown_generic  'three, two, one,'
+  [ 746.72] relax_cue  'relax'
+  [ 749.68] duration_callout(value=60.0)  'one minute,'
+  [ 750.80] duration_callout(value=30.0)  '30-second'
+  [ 752.68] retention_keyword  'retention.'
+  [ 821.84] inhale_cue  'take a big inhale'
+  [ 827.68] countdown_generic  'three, two, one,'
+  [ 829.20] hold_cue  'hold,'
+  [ 842.88] countdown_generic  'three, two, one,'
+  [ 855.76] round_announcement(value=3)  'round number three.'
+  [ 861.60] countdown_end_round_open(value=3)  'three, two, one.'
+  [ 976.96] duration_callout(value=120.0)  'two minutes.'
+  [1085.28] hold_cue  'hold'
+  [1098.72] countdown_generic  'three, two, one,'
+  [1101.04] relax_cue  'Relax'
+  [1102.96] duration_callout(value=60.0)  'one minute,'
+  [1104.00] duration_callout(value=30.0)  '30 second'
+  [1106.80] retention_keyword  'breath retention.'
+  [1188.64] countdown_generic  'three, two, one,'
+  [1190.00] hold_cue  'hold.'
+  [1203.76] countdown_generic  'three, two, one,'
+  [1217.68] round_announcement(value=4)  'round number four'
+  [1222.96] countdown_end_round_open(value=4)  'three, two, one,'
+  [1353.36] duration_callout(value=120.0)  'two minutes.'
+  [1428.08] breath_count_callout(value=10)  'ten more breaths.'
+  [1447.76] hold_cue  'hold.'
+  [1469.68] countdown_generic  'three, two, one,'
+  [1473.12] relax_cue  'Relax'
+  [1480.88] duration_callout(value=120.0)  'two minutes.'
+  [1589.44] countdown_generic  'Th.ree, two, one,'
+  [1590.96] hold_cue  'hold.'
+  [1604.80] countdown_generic  'three, two, one,'
+  [1613.12] round_announcement(value=5)  'Round number five.'
+  [1622.44] countdown_generic  'three, two, one.'
+  [1827.60] breath_count_callout(value=10)  'Ten more breaths.'
+  [1869.76] countdown_generic  'three, two, one,'
+  [1871.84] relax_cue  'Relax'
+  [1875.12] duration_callout(value=120.0)  'two minute'
+  [1875.84] duration_callout(value=30.0)  'thirty second'
+  [1877.96] retention_keyword  'breath retention.'
+  [2019.60] countdown_generic  'Three, two, one,'
+  [2020.96] hold_cue  'hold.'
+  [2034.72] countdown_generic  'three, two, one,'
+  [2041.76] round_announcement(value=-1)  'final round.'
+  [2048.24] round_announcement(value=-1)  'last round'
+  [2052.80] countdown_end_final_round(value=-1)  'three, two, one,'
+  [2258.16] breath_count_callout(value=10)  'ten more breaths.'
+  [2277.84] hold_cue  'hold'
+  [2299.92] countdown_generic  'three, two, one,'
+  [2305.12] relax_cue  'Relax'
+  [2307.04] duration_callout(value=180.0)  'three minute'
+  [2309.16] retention_keyword  'breath retention.'
+  [2474.16] inhale_cue  'Take a big inhale'
+  [2480.00] countdown_generic  'three, two, one,'
+  [2481.36] hold_cue  'hold.'
+  [2505.28] countdown_generic  'three, two, one,'
+  [2509.20] relax_cue  'Relax.'
+
+AUDIO_ANCHORS (raw acoustic edges — corroboration only):
+SILENCE GAPS (non-speech regions >= 2s — likely retentions or active breathing):
+  0.0s - 3.9s  (3.9s)
+  12.8s - 16.0s  (3.2s)
+  16.4s - 19.7s  (3.3s)
+  21.6s - 24.3s  (2.7s)
+  29.0s - 33.0s  (4.0s)
+  33.1s - 35.2s  (2.1s)
+  36.9s - 43.8s  (6.9s)
+  44.9s - 49.5s  (4.6s)
+  51.6s - 54.8s  (3.2s)
+  56.3s - 59.5s  (3.2s)
+  68.5s - 71.8s  (3.3s)
+  74.2s - 78.0s  (3.8s)
+  87.0s - 89.0s  (2.0s)
+  96.3s - 101.0s  (4.7s)
+  101.9s - 105.0s  (3.1s)
+  105.8s - 110.6s  (4.8s)
+  116.8s - 130.0s  (13.2s)
+  130.9s - 136.4s  (5.5s)
+  139.9s - 176.2s  (36.3s)
+  177.2s - 246.0s  (68.8s)
+  246.9s - 258.6s  (11.7s)
+  259.5s - 333.6s  (74.1s)
+  334.5s - 349.5s  (15.0s)
+  355.9s - 363.3s  (7.4s)
+  367.5s - 370.5s  (3.0s)
+  373.7s - 377.5s  (3.8s)
+  378.0s - 401.1s  (23.1s)
+  402.0s - 406.2s  (4.2s)
+  409.1s - 428.1s  (19.0s)
+  429.8s - 446.8s  (17.0s)
+  451.4s - 455.2s  (3.8s)
+  463.2s - 469.6s  (6.4s)
+  473.2s - 476.0s  (2.8s)
+  478.8s - 481.5s  (2.7s)
+  484.8s - 491.9s  (7.1s)
+  492.9s - 499.7s  (6.8s)
+  502.0s - 504.5s  (2.5s)
+  510.7s - 524.6s  (13.9s)
+  525.5s - 556.6s  (31.1s)
+  557.5s - 611.0s  (53.5s)
+  612.6s - 616.1s  (3.5s)
+  617.0s - 620.6s  (3.6s)
+  621.5s - 676.7s  (55.2s)
+  677.7s - 682.2s  (4.5s)
+  683.6s - 696.6s  (13.0s)
+  702.2s - 705.9s  (3.7s)
+  707.6s - 711.9s  (4.3s)
+  715.9s - 718.8s  (2.9s)
+  720.5s - 729.1s  (8.6s)
+  729.7s - 734.0s  (4.3s)
+  736.5s - 741.9s  (5.4s)
+  742.8s - 746.6s  (3.8s)
+  747.0s - 749.4s  (2.4s)
+  752.5s - 798.1s  (45.6s)
+  804.8s - 818.1s  (13.3s)
+  822.3s - 825.5s  (3.2s)
+  835.2s - 837.7s  (2.5s)
+  838.4s - 840.9s  (2.5s)
+  844.2s - 848.6s  (4.4s)
+  852.6s - 855.2s  (2.6s)
+  856.1s - 859.0s  (2.9s)
+  859.1s - 862.0s  (2.9s)
+  862.9s - 871.1s  (8.2s)
+  872.0s - 976.4s  (104.4s)
+  977.3s - 980.3s  (3.0s)
+  983.5s - 1062.6s  (79.1s)
+  1063.5s - 1066.6s  (3.1s)
+  1067.5s - 1078.6s  (11.1s)
+  1079.5s - 1081.5s  (2.0s)
+  1089.7s - 1098.9s  (9.2s)
+  1099.5s - 1101.9s  (2.4s)
+  1109.8s - 1112.0s  (2.2s)
+  1112.2s - 1157.7s  (45.5s)
+  1159.4s - 1163.1s  (3.7s)
+  1164.0s - 1176.2s  (12.2s)
+  1179.4s - 1186.2s  (6.8s)
+  1190.6s - 1192.8s  (2.2s)
+  1194.5s - 1204.1s  (9.6s)
+  1205.5s - 1209.5s  (4.0s)
+  1209.6s - 1217.1s  (7.5s)
+  1217.3s - 1224.0s  (6.7s)
+  1224.9s - 1229.8s  (4.9s)
+  1230.7s - 1296.6s  (65.9s)
+  1297.5s - 1336.6s  (39.1s)
+  1337.5s - 1352.9s  (15.4s)
+  1353.9s - 1413.8s  (59.9s)
+  1415.6s - 1423.0s  (7.4s)
+  1423.6s - 1427.1s  (3.5s)
+  1431.6s - 1438.1s  (6.5s)
+  1439.6s - 1443.9s  (4.3s)
+  1447.5s - 1459.3s  (11.8s)
+  1460.2s - 1468.3s  (8.1s)
+  1468.6s - 1473.8s  (5.2s)
+  1478.5s - 1559.7s  (81.2s)
+  1561.0s - 1578.8s  (17.8s)
+  1579.5s - 1587.3s  (7.8s)
+  1591.6s - 1593.8s  (2.2s)
+  1595.7s - 1604.9s  (9.2s)
+  1606.2s - 1615.5s  (9.3s)
+  1618.1s - 1648.6s  (30.5s)
+  1649.5s - 1704.6s  (55.1s)
+  1705.5s - 1736.6s  (31.1s)
+  1737.5s - 1824.6s  (87.1s)
+  1826.4s - 1828.6s  (2.2s)
+  1829.5s - 1843.6s  (14.1s)
+  1849.1s - 1868.2s  (19.1s)
+  1868.5s - 1872.2s  (3.7s)
+  1876.5s - 1991.6s  (115.1s)
+  1994.4s - 1997.9s  (3.5s)
+  1998.5s - 2009.7s  (11.2s)
+  2010.6s - 2017.5s  (6.9s)
+  2023.8s - 2032.5s  (8.7s)
+  2036.2s - 2040.0s  (3.8s)
+  2042.6s - 2047.1s  (4.5s)
+  2051.1s - 2054.0s  (2.9s)
+  2055.2s - 2118.6s  (63.4s)
+  2119.5s - 2142.5s  (23.0s)
+  2144.4s - 2166.6s  (22.2s)
+  2167.5s - 2182.6s  (15.1s)
+  2183.5s - 2218.0s  (34.5s)
+  2218.9s - 2262.6s  (43.7s)
+  2263.5s - 2270.6s  (7.1s)
+  2271.5s - 2273.5s  (2.0s)
+  2279.8s - 2284.9s  (5.1s)
+  2288.2s - 2298.5s  (10.3s)
+  2298.8s - 2305.4s  (6.6s)
+  2307.4s - 2310.9s  (3.5s)
+  2311.3s - 2316.0s  (4.7s)
+  2317.0s - 2360.1s  (43.1s)
+  2362.4s - 2428.2s  (65.8s)
+  2428.4s - 2434.2s  (5.8s)
+  2435.1s - 2454.3s  (19.2s)
+  2455.0s - 2470.0s  (15.0s)
+  2471.5s - 2477.9s  (6.4s)
+  2487.9s - 2503.8s  (15.9s)
+  2504.2s - 2509.6s  (5.4s)
+  2510.7s - 2513.2s  (2.5s)
+  2517.4s - 2520.5s  (3.1s)
+  2522.2s - 2524.8s  (2.6s)
+  2532.9s - 2556.6s  (23.7s)
+  2556.7s - 2892.6s  (335.9s)
+  2893.0s - 2948.0s  (55.0s)
+
+ENERGY SHIFTS (abrupt transitions — likely phase boundaries):
+  121.2s  rise
+  123.5s  drop
+  126.8s  rise
+  473.3s  drop
+  489.9s  rise
+  697.7s  drop
+  859.8s  rise
+  1085.5s  drop
+  1205.4s  drop
+  1221.0s  rise
+  1414.4s  drop
+  1447.9s  drop
+  1621.8s  rise
+  2035.8s  drop
+  2046.8s  rise
+  2926.8s  drop
+  2942.8s  drop
+  2944.8s  drop
+
+SPEECH SPANS (narrator talking):
+  3.9s - 4.6s  (0.7s)
+  5.0s - 5.6s  (0.6s)
+  7.1s - 8.3s  (1.2s)
+  9.0s - 10.2s  (1.2s)
+  11.9s - 12.8s  (0.9s)
+  16.0s - 16.4s  (0.4s)
+  19.7s - 21.6s  (1.9s)
+  25.7s - 26.0s  (0.3s)
+  27.3s - 27.8s  (0.5s)
+  28.7s - 29.0s  (0.3s)
+  35.2s - 35.6s  (0.4s)
+  35.9s - 36.9s  (1.0s)
+  43.8s - 44.9s  (1.1s)
+  49.9s - 50.2s  (0.3s)
+  50.5s - 50.9s  (0.4s)
+  54.8s - 56.3s  (1.5s)
+  59.5s - 60.6s  (1.1s)
+  60.8s - 61.2s  (0.4s)
+  61.9s - 62.2s  (0.3s)
+  63.5s - 64.3s  (0.8s)
+  67.2s - 67.6s  (0.4s)
+  71.8s - 72.6s  (0.8s)
+  73.0s - 73.5s  (0.5s)
+  73.8s - 74.2s  (0.4s)
+  78.0s - 78.4s  (0.4s)
+  80.4s - 80.8s  (0.4s)
+  81.5s - 82.3s  (0.8s)
+  84.6s - 85.0s  (0.4s)
+  85.2s - 85.6s  (0.4s)
+  86.6s - 87.0s  (0.4s)
+  91.8s - 92.7s  (0.9s)
+  94.0s - 94.7s  (0.7s)
+  95.0s - 95.4s  (0.4s)
+  95.5s - 96.3s  (0.8s)
+  101.5s - 101.9s  (0.4s)
+  113.5s - 114.2s  (0.7s)
+  130.0s - 130.9s  (0.9s)
+  136.4s - 137.4s  (1.0s)
+  137.9s - 138.8s  (0.9s)
+  139.0s - 139.9s  (0.9s)
+  176.2s - 177.2s  (1.0s)
+  246.0s - 246.9s  (0.9s)
+  258.6s - 259.5s  (0.9s)
+  333.6s - 334.5s  (0.9s)
+  349.5s - 350.4s  (0.9s)
+  351.5s - 353.1s  (1.6s)
+  353.5s - 354.5s  (1.0s)
+  355.1s - 355.9s  (0.8s)
+  363.3s - 364.3s  (1.0s)
+  365.5s - 366.0s  (0.5s)
+  366.9s - 367.5s  (0.6s)
+  370.5s - 371.5s  (1.0s)
+  372.8s - 373.7s  (0.9s)
+  377.5s - 378.0s  (0.5s)
+  401.1s - 402.0s  (0.9s)
+  406.2s - 407.0s  (0.8s)
+  428.1s - 429.8s  (1.7s)
+  446.8s - 447.7s  (0.9s)
+  447.8s - 449.1s  (1.3s)
+  450.9s - 451.4s  (0.5s)
+  455.2s - 455.6s  (0.4s)
+  457.0s - 459.0s  (2.0s)
+  460.6s - 463.2s  (2.6s)
+  469.6s - 470.4s  (0.8s)
+  471.9s - 473.2s  (1.3s)
+  478.0s - 478.8s  (0.8s)
+  481.5s - 482.5s  (1.0s)
+  483.9s - 484.8s  (0.9s)
+  491.9s - 492.9s  (1.0s)
+  499.7s - 500.7s  (1.0s)
+  501.0s - 502.0s  (1.0s)
+  504.5s - 505.9s  (1.4s)
+  507.3s - 508.2s  (0.9s)
+  509.5s - 510.7s  (1.2s)
+  524.6s - 525.5s  (0.9s)
+  556.6s - 557.5s  (0.9s)
+  611.0s - 612.6s  (1.6s)
+  616.1s - 617.0s  (0.9s)
+  620.6s - 621.5s  (0.9s)
+  676.7s - 677.7s  (1.0s)
+  682.2s - 683.6s  (1.4s)
+  696.6s - 697.5s  (0.9s)
+  697.7s - 698.2s  (0.5s)
+  699.0s - 700.2s  (1.2s)
+  701.9s - 702.2s  (0.3s)
+  705.9s - 706.5s  (0.6s)
+  707.0s - 707.6s  (0.6s)
+  711.9s - 712.5s  (0.6s)
+  713.8s - 715.9s  (2.1s)
+  718.8s - 720.1s  (1.3s)
+  729.1s - 729.7s  (0.6s)
+  734.0s - 735.0s  (1.0s)
+  742.4s - 742.8s  (0.4s)
+  746.6s - 747.0s  (0.4s)
+  749.4s - 750.0s  (0.6s)
+  750.9s - 751.3s  (0.4s)
+  751.6s - 752.5s  (0.9s)
+  798.1s - 800.4s  (2.3s)
+  801.5s - 802.4s  (0.9s)
+  803.9s - 804.8s  (0.9s)
+  818.1s - 820.5s  (2.4s)
+  821.7s - 822.3s  (0.6s)
+  825.5s - 826.4s  (0.9s)
+  827.8s - 829.7s  (1.9s)
+  830.0s - 831.2s  (1.2s)
+  832.7s - 833.7s  (1.0s)
+  834.2s - 835.2s  (1.0s)
+  837.7s - 838.4s  (0.7s)
+  840.9s - 841.3s  (0.4s)
+  842.7s - 844.2s  (1.5s)
+  850.0s - 850.4s  (0.4s)
+  855.2s - 856.1s  (0.9s)
+  862.0s - 862.9s  (0.9s)
+  871.1s - 872.0s  (0.9s)
+  976.4s - 977.3s  (0.9s)
+  980.3s - 981.2s  (0.9s)
+  982.6s - 983.5s  (0.9s)
+  1062.6s - 1063.5s  (0.9s)
+  1066.6s - 1067.5s  (0.9s)
+  1078.6s - 1079.5s  (0.9s)
+  1081.5s - 1082.4s  (0.9s)
+  1083.8s - 1085.8s  (2.0s)
+  1098.9s - 1099.5s  (0.6s)
+  1104.4s - 1105.6s  (1.2s)
+  1107.4s - 1108.6s  (1.2s)
+  1157.7s - 1159.4s  (1.7s)
+  1163.1s - 1164.0s  (0.9s)
+  1176.2s - 1177.1s  (0.9s)
+  1177.8s - 1179.4s  (1.6s)
+  1186.2s - 1187.2s  (1.0s)
+  1189.0s - 1190.6s  (1.6s)
+  1192.8s - 1194.5s  (1.7s)
+  1204.1s - 1205.5s  (1.4s)
+  1224.0s - 1224.9s  (0.9s)
+  1229.8s - 1230.7s  (0.9s)
+  1296.6s - 1297.5s  (0.9s)
+  1336.6s - 1337.5s  (0.9s)
+  1352.9s - 1353.9s  (1.0s)
+  1415.0s - 1415.6s  (0.6s)
+  1423.0s - 1423.6s  (0.6s)
+  1427.1s - 1429.6s  (2.5s)
+  1431.0s - 1431.6s  (0.6s)
+  1438.1s - 1438.5s  (0.4s)
+  1439.0s - 1439.6s  (0.6s)
+  1443.9s - 1444.4s  (0.5s)
+  1445.9s - 1447.5s  (1.6s)
+  1459.3s - 1460.2s  (0.9s)
+  1473.8s - 1474.3s  (0.5s)
+  1475.7s - 1476.6s  (0.9s)
+  1559.7s - 1561.0s  (1.3s)
+  1578.8s - 1579.5s  (0.7s)
+  1587.3s - 1588.2s  (0.9s)
+  1589.6s - 1591.6s  (2.0s)
+  1593.8s - 1595.7s  (1.9s)
+  1604.9s - 1606.2s  (1.3s)
+  1615.5s - 1616.3s  (0.8s)
+  1648.6s - 1649.5s  (0.9s)
+  1704.6s - 1705.5s  (0.9s)
+  1736.6s - 1737.5s  (0.9s)
+  1824.6s - 1826.4s  (1.8s)
+  1828.6s - 1829.5s  (0.9s)
+  1843.6s - 1844.5s  (0.9s)
+  1845.7s - 1847.2s  (1.5s)
+  1847.5s - 1848.5s  (1.0s)
+  1872.2s - 1872.6s  (0.4s)
+  1874.9s - 1875.5s  (0.6s)
+  1875.8s - 1876.5s  (0.7s)
+  1991.6s - 1993.2s  (1.6s)
+  1993.5s - 1994.4s  (0.9s)
+  1997.9s - 1998.5s  (0.6s)
+  2009.7s - 2010.6s  (0.9s)
+  2017.5s - 2018.5s  (1.0s)
+  2019.6s - 2021.6s  (2.0s)
+  2022.9s - 2023.8s  (0.9s)
+  2032.5s - 2033.4s  (0.9s)
+  2034.9s - 2036.2s  (1.3s)
+  2040.7s - 2041.2s  (0.5s)
+  2041.5s - 2041.9s  (0.4s)
+  2047.1s - 2049.0s  (1.9s)
+  2054.0s - 2055.2s  (1.2s)
+  2118.6s - 2119.5s  (0.9s)
+  2142.5s - 2144.4s  (1.9s)
+  2166.6s - 2167.5s  (0.9s)
+  2182.6s - 2183.5s  (0.9s)
+  2218.0s - 2218.9s  (0.9s)
+  2262.6s - 2263.5s  (0.9s)
+  2270.6s - 2271.5s  (0.9s)
+  2273.5s - 2274.4s  (0.9s)
+  2275.8s - 2277.6s  (1.8s)
+  2279.0s - 2279.8s  (0.8s)
+  2284.9s - 2286.5s  (1.6s)
+  2287.5s - 2288.2s  (0.7s)
+  2298.5s - 2298.8s  (0.3s)
+  2306.7s - 2307.4s  (0.7s)
+  2310.9s - 2311.3s  (0.4s)
+  2316.0s - 2316.4s  (0.4s)
+  2316.7s - 2317.0s  (0.3s)
+  2360.1s - 2361.0s  (0.9s)
+  2361.6s - 2362.4s  (0.8s)
+  2434.2s - 2435.1s  (0.9s)
+  2454.3s - 2455.0s  (0.7s)
+  2470.0s - 2471.5s  (1.5s)
+  2477.9s - 2478.8s  (0.9s)
+  2480.0s - 2481.6s  (1.6s)
+  2482.7s - 2483.6s  (0.9s)
+  2484.7s - 2486.4s  (1.7s)
+  2487.0s - 2487.9s  (0.9s)
+  2503.8s - 2504.2s  (0.4s)
+  2509.6s - 2510.7s  (1.1s)
+  2513.2s - 2514.1s  (0.9s)
+  2515.4s - 2517.4s  (2.0s)
+  2520.5s - 2522.2s  (1.7s)
+  2524.8s - 2528.2s  (3.4s)
+  2530.1s - 2530.8s  (0.7s)
+  2532.3s - 2532.9s  (0.6s)
+  2892.6s - 2893.0s  (0.4s)
+
+DURATION_SECONDS: 2948.029
+
+VTT_TRANSCRIPT (annotated with silence markers):
+[0.96-2.64] Alright,
+[2.64-3.36] welcome
+[3.36-3.52] to
+[3.52-4.00] another
+[4.00-4.96] psychedelic
+[4.96-5.36] breath
+[5.36-5.76] work
+[5.76-6.64] session.
+[6.64-6.96] We
+[6.96-7.12] will
+[7.12-7.28] be
+[7.28-7.60] doing
+[7.60-8.08] six
+[8.08-8.72] rounds
+[8.72-8.96] of
+[8.96-9.52] belly
+[9.52-10.00] chest
+[10.00-10.24] out
+[10.24-11.20] breathing
+[11.20-11.68] followed
+[11.68-11.84] by
+[11.84-12.32] breath
+[12.32-12.96] retention
+[12.96-13.36] starting
+[13.36-13.52] at
+[13.52-13.84] one
+[13.84-14.00] and
+[14.00-14.08] a
+[14.08-14.40] half
+[14.40-15.04] minutes,
+[15.04-15.28] and
+[15.28-15.44] we
+[15.44-15.76] will
+[15.76-16.08] end
+[16.08-16.48] round
+[16.48-16.88] six
+[16.88-17.12] with
+[17.12-17.28] a
+[17.28-17.60] three
+[17.60-17.92] minute
+[17.92-18.40] breath
+[18.40-19.36] hold.
+[19.36-19.68] Now
+[19.68-20.00] in
+[20.00-20.24] this
+[20.24-20.80] session,
+[20.80-21.20] each
+[21.20-21.76] round
+[21.76-22.00] we
+[22.00-22.16] will
+[22.16-22.40] be
+[22.40-23.20] breathing
+[23.20-23.44] for
+[23.44-23.84] around
+[23.84-24.32] four
+[24.32-24.88] minutes
+[24.88-25.12] at
+[25.12-25.36] the
+[25.36-25.84] same
+[25.84-26.48] pace.
+[26.48-26.72] And
+[26.72-26.88] the
+[26.88-27.20] pace
+[27.20-27.28] of
+[27.28-27.36] the
+[27.36-28.16] breath
+[28.16-28.40] is
+[28.40-29.04] something
+[29.04-29.36] like
+[29.36-34.32] this.  <<word spans 5.0s of silence>>
+[34.32-34.72] Now
+[34.72-35.20] four
+[35.20-35.60] minutes
+[35.60-35.84] of
+[35.84-36.56] non-stop
+[36.56-37.12] breathing
+[37.12-37.44] might
+[37.44-37.84] seem
+[37.84-38.00] a
+[38.00-38.16] bit
+[38.16-38.96] challenging
+[38.96-39.20] or
+[39.20-40.24] overwhelming,
+[40.24-40.40] and
+[40.40-41.04] that
+[41.04-41.28] is
+[41.28-41.60] your
+[41.60-42.08] mind,
+[42.08-42.56] simply
+[42.56-43.04] saying
+[43.04-43.68] that.
+[43.68-44.32] After
+[44.32-44.64] some
+[44.64-44.88] time
+[44.88-45.12] of
+[45.12-45.76] conscious
+[45.76-46.32] connected
+[46.32-47.12] breathing,
+[47.12-47.76] connecting
+[47.76-47.92] the
+[47.92-48.56] inhales
+[48.56-48.72] and
+[48.72-49.60] exhales,
+[49.60-49.84] you
+[49.84-50.00] will
+[50.00-50.72] eventually
+[50.72-50.96] get
+[50.96-51.12] out
+[51.12-51.28] of
+[51.28-51.60] the
+[51.60-51.92] mind
+[51.92-52.24] and
+[52.24-52.64] into
+[52.64-52.96] the
+[52.96-53.92] body.
+[53.92-54.24] And
+[54.24-54.48] if
+[54.48-54.80] you
+[54.80-55.12] ever
+[55.12-55.84] experience
+[55.84-56.08] any
+[56.08-56.80] cramping
+[56.80-57.04] in
+[57.04-57.28] the
+[57.28-57.68] hands
+[57.68-57.84] or
+[57.84-58.00] the
+[58.00-58.40] feet
+[58.40-58.56] or
+[58.56-58.80] the
+[58.80-59.36] mouth,
+[59.36-59.68] you
+[59.68-59.92] could
+[59.92-60.32] simply
+[60.32-60.64] keep
+[60.64-61.28] breathing
+[61.28-61.52] and
+[61.52-61.76] just
+[61.76-62.16] breathe
+[62.16-62.48] through
+[62.48-62.88] it,
+[62.88-63.20] or
+[63.20-63.52] if
+[63.52-63.76] it's
+[63.76-64.64] uncomfortable,
+[64.64-64.88] you
+[64.88-65.04] can
+[65.04-65.52] return
+[65.52-65.68] to
+[65.68-65.84] your
+[65.84-66.24] normal
+[66.24-66.88] breath.
+[66.88-67.28] Just
+[67.28-67.52] know
+[67.52-67.76] that
+[67.76-67.92] you
+[67.92-68.16] are
+[68.16-68.48] safe
+[68.48-68.72] and
+[68.72-68.88] that
+[68.88-69.12] it
+[69.12-69.36] is
+[69.36-70.00] completely
+[70.00-70.96] normal.
+[70.96-71.28] And
+[71.28-71.52] there
+[71.52-71.68] are
+[71.68-71.76] a
+[71.76-72.00] few
+[72.00-72.40] things
+[72.40-72.64] that
+[72.64-72.80] we
+[72.80-73.12] can
+[73.12-73.44] do
+[73.44-73.68] to
+[73.68-74.16] help
+[74.16-74.40] us
+[74.40-74.64] on
+[74.64-74.88] this
+[74.88-75.68] journey.
+[75.68-76.00] The
+[76.00-76.32] first
+[76.32-76.96] one,
+[76.96-77.28] be
+[77.28-77.84] completely
+[77.84-78.56] relaxed
+[78.56-78.96] before
+[78.96-80.16] starting.
+[80.16-80.40] So
+[80.40-80.64] I
+[80.64-81.44] recommend
+[81.44-81.92] making
+[81.92-82.24] sure
+[82.24-82.48] that
+[82.48-82.72] you
+[82.72-82.88] will
+[82.88-83.12] be
+[83.12-84.00] undisturbed
+[84.00-84.16] for
+[84.16-84.32] the
+[84.32-84.64] next
+[85.44-86.00] minutes
+[86.00-86.24] and
+[86.24-86.48] that
+[86.48-86.64] you
+[86.64-86.88] are
+[86.88-87.52] laying
+[87.52-87.84] down
+[87.84-88.08] in
+[88.08-88.24] a
+[88.24-89.04] comfortable
+[89.04-90.16] position.
+[90.16-90.56] One
+[90.56-90.88] more
+[90.88-91.28] tip
+[91.28-91.52] is
+[91.52-91.76] to
+[91.76-92.00] really
+[92.00-92.24] try
+[92.24-92.40] and
+[92.40-93.28] connect
+[93.28-93.52] the
+[93.52-94.08] inhales
+[94.08-94.24] and
+[94.24-94.96] exhales.
+[94.96-95.28] Have
+[95.28-95.60] no
+[95.60-96.00] pause
+[96.00-96.32] between
+[96.32-96.56] the
+[96.56-96.80] top
+[96.80-96.96] of
+[96.96-97.12] the
+[97.12-97.76] inhale
+[97.76-98.00] and
+[98.00-98.24] the
+[98.24-98.72] beginning
+[98.72-98.88] of
+[98.88-99.20] the
+[99.20-100.08] exhale.
+[100.08-100.40] The
+[100.40-100.64] more
+[100.64-100.96] you're
+[100.96-101.20] able
+[101.20-101.36] to
+[101.36-101.68] treat
+[101.68-101.84] it
+[101.84-102.08] like
+[102.08-102.24] a
+[102.24-102.80] wave,
+[102.80-103.04] the
+[103.04-103.28] more
+[103.28-103.44] you
+[103.44-103.68] can
+[103.68-103.84] get
+[103.84-104.00] out
+[104.00-104.16] of
+[104.16-104.48] the
+[104.48-104.72] mind
+[104.72-105.04] and
+[105.04-105.28] into
+[105.28-105.44] the
+[105.44-106.40] body,
+[106.40-106.72] and
+[106.72-107.04] really
+[107.04-107.36] have
+[107.36-107.60] a
+[107.60-108.32] powerful
+[108.32-110.16] experience.
+[110.16-110.96] Alright,
+[110.96-111.28] so
+[111.28-111.60] with
+[111.60-111.84] all
+[111.84-112.08] that
+[112.08-112.64] being
+[112.64-113.44] said,
+[113.44-114.00] set
+[114.00-114.24] your
+[114.24-115.04] intention
+[115.04-115.36] and
+[115.36-115.60] get
+[115.60-116.00] ready
+[116.00-116.24] for
+[116.24-116.40] this
+[116.40-116.96] beautiful
+[116.96-117.52] breathing
+[117.52-118.00] journey
+[118.00-118.16] that
+[118.16-118.32] we
+[118.32-118.48] are
+[118.48-119.04] all
+[119.04-119.36] going
+[119.36-119.60] on
+[119.60-121.36] together.
+[121.36-121.68] We
+[121.68-122.00] will
+[122.00-122.48] begin
+[122.48-122.80] with
+[122.80-123.28] round
+[123.28-123.84] number
+[123.84-125.52] one
+[125.52-125.84] in
+[125.84-126.80] three,
+[126.80-127.84] two,
+[127.84-128.96] one.
+[128.96-129.68] Ow.
+[129.68-130.48] Belly,
+[130.40-131.04] chest
+[131.04-132.32] out.
+[132.32-132.88] Follow
+[132.88-133.04] the
+[133.04-133.84] rhythm,
+[133.84-134.32] follow
+[134.32-134.64] the
+[134.64-136.16] breath.
+[136.16-136.96] Relax
+[136.96-137.28] your
+[137.28-138.00] body.
+[138.00-138.24] We
+[138.24-138.48] just
+[138.48-138.72] need
+[138.72-139.04] to
+[139.04-139.36] use
+[139.36-139.60] our
+[139.60-140.56] diaphragm
+[140.56-140.80] to
+[140.80-172.08] breathe.  <<word spans 31.3s of silence>>
+[172.08-173.04] Beautiful
+[173.04-173.68] work.
+[173.68-174.48] Remember
+[174.48-174.72] to
+[174.72-175.28] connect
+[175.28-175.52] the
+[175.52-176.16] inhale
+[176.16-176.48] and
+[176.48-177.44] exhale
+[177.44-177.76] like
+[177.76-178.08] a
+[178.08-179.92] wave.
+[179.92-180.96] In,
+[180.96-181.68] out,
+[181.68-182.40] belly,
+[182.40-182.96] heart,
+[182.96-193.52] out  <<word spans 10.6s of silence>>
+[193.52-193.60] of
+[193.52-193.60] the
+[193.52-239.84] colour.  <<word spans 46.3s of silence>>
+[239.84-240.40] You're
+[240.32-240.72] doing
+[240.72-241.12] great,
+[241.12-241.52] we're
+[241.52-242.32] halfway
+[242.32-243.92] there.
+[243.92-244.88] In,
+[244.88-245.76] out,
+[245.76-246.40] belly,
+[246.40-247.04] chest,
+[247.04-247.92] out.
+[247.92-248.88] Beautiful
+[248.88-249.20] work,
+[249.20-332.96] everyone.  <<word spans 83.8s of silence>>
+[332.96-333.28] All
+[333.28-333.60] right,
+[333.60-333.76] we
+[333.76-334.08] have
+[334.08-334.72] ten
+[334.72-343.76] more.  <<word spans 9.0s of silence>>
+[343.76-344.72] Five
+[344.72-345.84] more,
+[345.84-347.76] four,
+[347.76-349.76] three,  <<word spans 2.0s of silence>>
+[349.76-351.44] two,
+[351.44-351.84] last
+[351.84-352.16] one
+[352.16-352.96] fully
+[352.96-353.52] in
+[353.52-354.00] hold
+[354.00-354.08] at
+[354.08-354.32] the
+[354.32-354.88] top
+[354.88-355.60] squeeze
+[355.60-356.24] everything
+[356.24-358.24] tight  <<word spans 2.0s of silence>>
+[358.24-358.80] keep
+[358.80-359.04] on
+[359.04-363.12] holding  <<word spans 4.1s of silence>>
+[363.12-363.60] We'll
+[363.60-364.24] exhale
+[364.24-364.56] and
+[364.56-365.12] three
+[365.12-366.24] two,,
+[366.24-366.88] one,
+[366.88-367.20] let
+[367.20-367.52] it
+[367.52-370.32] out.  <<word spans 2.8s of silence>>
+[370.32-371.12] Relax
+[371.12-372.32] fully
+[372.32-372.56] as
+[372.56-372.80] you
+[372.80-373.12] come
+[373.12-373.44] into
+[373.44-373.68] your
+[373.68-374.48] body
+[374.48-374.80] and
+[374.80-375.28] into
+[375.28-375.60] this
+[375.60-376.16] present
+[376.16-377.12] moment
+[377.12-377.36] for
+[377.36-377.52] the
+[377.52-377.84] next
+[377.84-378.08] one
+[378.08-378.24] and
+[378.24-378.32] a
+[378.32-379.12] half
+[379.12-397.68] minutes.  <<word spans 18.6s of silence>>
+[397.68-398.64] One
+[398.64-398.96] more
+[398.96-401.20] minute.  <<word spans 2.2s of silence>>
+[401.20-401.68] Just
+[401.68-402.00] come
+[402.00-402.24] back
+[402.24-402.48] to
+[402.48-402.80] how
+[402.80-403.12] you
+[403.12-404.80] feel
+[404.80-405.28] become
+[405.28-406.00] aware
+[406.00-406.32] of
+[406.32-406.64] what
+[406.64-406.96] you
+[406.96-407.60] see
+[407.60-408.24] behind
+[408.24-408.48] your
+[408.48-409.12] closed
+[409.12-427.20] eyes.  <<word spans 18.1s of silence>>
+[427.20-428.08] Thirty
+[428.08-428.64] more
+[428.64-446.08] seconds.  <<word spans 17.4s of silence>>
+[446.08-446.80] Alright,
+[446.80-447.04] we
+[447.04-447.36] have
+[447.36-447.92] ten
+[447.92-448.24] more
+[448.24-450.72] seconds.  <<word spans 2.5s of silence>>
+[450.72-451.12] Take
+[451.12-451.36] a
+[451.36-451.84] big
+[451.84-452.64] beautiful
+[452.64-453.84] inhale
+[453.84-454.16] in
+[454.16-455.12] three,
+[455.12-455.92] two,
+[455.92-456.96] one
+[456.96-458.16] fully
+[458.16-458.56] and
+[458.56-460.24] hold
+[460.24-460.80] Yeah,
+[460.80-461.36] enjoy
+[461.36-461.68] the
+[461.68-462.56] sensation,
+[462.56-463.04] send
+[463.04-463.28] the
+[463.28-463.92] energy
+[463.92-467.44] up  <<word spans 3.5s of silence>>
+[467.44-467.92] We'll
+[467.92-468.16] let
+[468.16-468.40] it
+[468.40-468.72] out
+[468.72-468.88] in
+[468.88-470.00] three,
+[470.00-470.96] two,
+[470.96-471.84] one,
+[471.84-472.16] let
+[472.16-472.40] it
+[472.40-475.04] out.  <<word spans 2.6s of silence>>
+[475.04-476.00] Beautiful
+[476.00-476.88] work.
+[476.88-477.36] Become
+[477.36-477.68] aware
+[477.68-477.92] of
+[477.92-478.16] how
+[478.16-478.32] you
+[478.32-478.56] feel
+[478.56-478.80] in
+[478.80-479.04] this
+[479.04-479.68] present
+[479.68-481.36] moment.
+[481.36-482.00] Laxe
+[481.92-482.16] even
+[482.16-483.20] more
+[483.20-483.52] as
+[483.52-483.84] we
+[483.84-484.08] go
+[484.08-484.40] into
+[484.40-484.88] round
+[484.88-485.28] number
+[485.28-486.08] two.
+[486.08-486.56] We'll
+[486.56-487.52] begin
+[487.52-487.84] in
+[487.84-488.80] three,
+[488.80-489.76] two,
+[489.76-490.80] one,
+[490.80-491.68] out,
+[491.68-492.32] belly,
+[492.32-492.88] chest,
+[492.88-494.00] out.
+[494.00-494.48] Really
+[494.48-494.80] fill
+[494.80-494.96] up
+[494.96-495.12] the
+[495.12-495.76] belly,
+[495.76-496.00] move
+[496.00-496.16] it
+[496.16-496.40] up
+[496.40-496.48] to
+[496.48-496.72] the
+[496.72-497.20] heart
+[497.20-497.52] and
+[497.52-497.84] let
+[497.84-498.16] it
+[498.16-499.84] out.
+[499.84-500.16] Your
+[500.16-500.96] shoulders
+[500.96-501.76] relaxed,
+[501.76-502.00] your
+[502.00-502.48] feet
+[502.48-502.80] and
+[502.80-503.36] legs
+[503.36-504.56] relaxed.
+[504.56-504.96] Just
+[504.96-505.52] focus
+[505.52-505.60] on
+[505.60-505.84] the
+[505.84-506.40] breath
+[506.40-506.72] and
+[506.72-507.04] be
+[507.04-507.36] with
+[507.36-507.76] each
+[507.76-508.72] inhale
+[508.72-509.04] and
+[509.04-509.44] be
+[509.44-509.68] with
+[509.68-510.00] each
+[510.00-511.68] exhale.
+[511.68-512.16] You're
+[512.16-512.64] doing
+[512.64-609.04] great.  <<word spans 96.4s of silence>>
+[609.04-609.68] Alright,
+[609.68-610.00] we've
+[610.00-610.32] been
+[610.32-610.88] breathing
+[610.88-611.20] for
+[611.20-611.44] about
+[611.44-611.76] two
+[611.76-612.24] minutes
+[612.24-612.64] now.
+[612.64-612.96] You're
+[612.96-613.28] doing
+[613.28-613.84] great.
+[613.84-614.48] Belly,
+[614.48-615.12] chest
+[615.12-615.92] out.
+[615.92-616.40] Really
+[616.40-616.88] expand
+[616.88-617.04] the
+[617.04-617.52] belly,
+[617.52-617.76] move
+[617.76-617.92] it
+[617.92-618.08] up
+[618.08-618.24] to
+[618.24-618.40] the
+[618.40-619.04] heart,
+[619.04-619.36] let
+[619.36-619.68] it
+[619.68-674.96] out  <<word spans 55.3s of silence>>
+[674.96-675.28] All
+[675.28-675.60] right,
+[675.60-675.76] we
+[675.76-676.00] have
+[676.00-676.24] about
+[676.24-676.72] thirty
+[676.72-676.96] more
+[676.96-677.52] seconds
+[677.52-677.76] of
+[677.76-679.12] breathing.
+[679.12-679.76] Continue
+[679.76-679.92] with
+[679.92-680.08] the
+[680.08-681.04] rhythm,
+[681.04-681.68] continue
+[681.68-682.16] being
+[682.16-682.64] present
+[682.64-682.96] with
+[682.96-683.44] each
+[683.44-695.76] breath.  <<word spans 12.3s of silence>>
+[695.76-696.08] All
+[696.08-696.40] right,
+[696.40-696.64] we
+[696.64-696.88] have
+[696.88-697.20] ten
+[697.20-697.52] more
+[697.52-705.84] breaths.  <<word spans 8.3s of silence>>
+[705.84-707.84] Five,  <<word spans 2.0s of silence>>
+[707.84-709.84] four,  <<word spans 2.0s of silence>>
+[709.84-711.84] three,  <<word spans 2.0s of silence>>
+[711.84-713.60] two,
+[713.60-714.16] last
+[714.16-714.48] one
+[714.48-715.20] fully
+[715.20-715.60] in
+[715.60-718.16] hold.  <<word spans 2.6s of silence>>
+[718.16-718.72] Become
+[718.72-719.04] aware
+[719.04-719.28] of
+[719.28-719.60] this
+[719.60-720.16] moment.
+[720.16-720.48] We're
+[720.48-720.88] gonna
+[720.88-721.20] be
+[721.20-721.44] here
+[721.44-721.68] for
+[721.68-721.92] a
+[721.92-722.24] bit
+[722.24-725.04] longer.  <<word spans 2.8s of silence>>
+[725.04-725.60] Keep
+[725.60-725.84] on
+[725.84-728.56] holding.  <<word spans 2.7s of silence>>
+[728.56-728.88] Place
+[728.88-729.52] your
+[729.52-730.24] attention
+[730.24-730.48] on
+[730.48-730.80] your
+[730.80-733.28] body.  <<word spans 2.5s of silence>>
+[733.28-734.00] Alright,
+[734.00-734.32] well
+[734.32-735.04] exhale
+[735.04-735.36] in
+[735.36-736.16] three,
+[736.16-737.04] two,
+[737.04-737.84] one,
+[737.84-738.16] let
+[738.16-738.48] it
+[738.48-740.40] out.
+[740.40-741.04] Allow
+[741.04-741.28] your
+[741.28-741.68] body
+[741.68-741.92] to
+[741.92-742.40] just
+[742.40-743.04] become
+[743.04-743.36] more
+[743.36-744.16] connected
+[744.16-744.40] to
+[744.40-744.64] the
+[744.64-746.16] floor
+[746.16-746.48] as
+[746.48-746.72] you
+[746.72-747.52] relax
+[747.52-748.16] deeper
+[748.16-748.40] and
+[748.40-749.12] deeper
+[749.12-749.36] for
+[749.36-749.68] this
+[749.68-750.00] one
+[750.00-750.64] minute,
+[750.80-751.52] 30-second
+[751.52-751.84] breath
+[751.84-752.08] of
+[752.08-797.84] retention.  <<word spans 45.8s of silence>>
+[797.84-798.72] Thirty
+[798.72-799.28] more
+[799.28-801.44] seconds.  <<word spans 2.2s of silence>>
+[801.44-802.00] There's
+[801.92-802.56] nowhere
+[802.56-802.88] you
+[802.88-803.20] need
+[803.20-803.52] to
+[803.52-804.08] be
+[804.08-804.80] except
+[804.80-805.28] here
+[805.28-805.60] and
+[805.60-805.92] right
+[805.92-817.76] now.  <<word spans 11.8s of silence>>
+[817.76-818.08] All
+[818.08-818.56] right,
+[818.56-819.12] ten
+[819.12-819.44] more
+[819.44-821.36] seconds.
+[821.36-821.84] We'll
+[821.84-822.16] take
+[822.16-822.40] a
+[822.40-823.04] big
+[823.04-824.08] inhale
+[824.08-824.64] in
+[824.64-825.76] three,
+[825.76-826.80] two,
+[826.80-827.68] one,
+[827.68-828.16] fold
+[828.16-828.80] again
+[828.80-829.20] and
+[829.20-830.00] hold,
+[830.00-830.80] squeeze
+[830.80-831.44] everything
+[831.44-832.32] tight,
+[832.32-833.36] focus
+[833.36-833.84] between
+[833.84-834.16] your
+[834.16-835.84] eyes.
+[835.84-837.52] Beautiful.
+[837.52-837.92] We'll
+[837.92-838.16] let
+[838.16-838.48] it
+[838.48-839.44] out
+[839.44-839.76] in
+[839.76-840.88] three,
+[840.88-841.92] two,
+[841.92-842.88] one,
+[842.88-843.20] let
+[843.20-843.52] it
+[843.52-846.08] out.  <<word spans 2.6s of silence>>
+[846.08-846.56] How
+[846.56-846.80] do
+[846.80-847.12] you
+[847.12-848.00] feel?
+[848.00-848.32] Are
+[848.32-848.64] you
+[848.64-849.68] relaxed?
+[849.68-850.00] Is
+[850.00-850.32] your
+[850.32-850.64] mind
+[850.64-851.84] active?
+[851.84-852.16] Just
+[852.16-852.72] become
+[852.72-854.56] aware.
+[854.56-854.80] And
+[854.80-855.20] let's
+[855.20-855.44] go
+[855.44-855.76] into
+[855.76-856.16] round
+[856.16-856.56] number
+[856.56-857.20] three.
+[857.20-857.52] We'll
+[857.52-857.84] begin
+[857.84-858.08] in
+[858.08-858.64] three,
+[858.64-859.92] two,
+[859.92-861.60] one.
+[861.60-862.40] Belly,
+[862.40-863.12] chest,
+[863.12-864.00] out,
+[864.00-864.96] in,
+[864.96-868.24] out.  <<word spans 3.3s of silence>>
+[868.24-869.04] Beautiful
+[869.04-869.52] word.
+[869.52-870.08] Connect
+[870.08-870.32] the
+[870.32-870.96] inhale
+[870.96-871.12] to
+[871.12-871.36] the
+[871.36-874.08] exhale.  <<word spans 2.7s of silence>>
+[874.08-874.48] We're
+[874.48-874.88] getting
+[874.88-875.12] out
+[875.12-875.28] of
+[875.28-875.60] the
+[875.60-875.92] mind
+[875.92-876.24] and
+[876.24-876.72] into
+[876.72-877.04] the
+[877.04-974.32] body.  <<word spans 97.3s of silence>>
+[974.32-974.64] All
+[974.64-975.04] right,
+[975.04-975.36] we've
+[975.36-975.52] been
+[975.52-976.32] breathing
+[976.32-976.64] for
+[976.64-976.96] about
+[976.96-977.28] two
+[977.28-978.00] minutes.
+[978.00-978.24] I
+[978.24-978.40] know
+[978.40-978.56] it
+[978.56-978.88] might
+[978.88-979.12] be
+[979.12-980.32] challenging,
+[980.32-980.64] but
+[980.64-980.80] you
+[980.80-981.12] showed
+[981.12-981.28] up
+[981.28-981.68] today
+[981.68-981.92] to
+[981.92-982.56] breathe,
+[982.56-982.80] so
+[982.80-983.20] let's
+[983.20-983.44] put
+[983.44-983.60] in
+[983.60-983.84] the
+[983.84-984.16] work
+[984.16-985.68] together.
+[985.68-986.48] Belly,
+[986.48-987.04] heart,
+[987.04-988.08] out,
+[988.08-988.72] in,
+[988.72-1065.28] out.  <<word spans 76.6s of silence>>
+[1065.28-1065.60] All
+[1065.60-1065.92] right,
+[1065.92-1066.24] you're
+[1066.24-1066.48] doing
+[1066.48-1066.96] great.
+[1066.96-1067.60] Ten
+[1067.60-1075.76] more.  <<word spans 8.2s of silence>>
+[1075.76-1077.76] Five,  <<word spans 2.0s of silence>>
+[1077.76-1079.44] four,
+[1079.44-1081.84] three  <<word spans 2.4s of silence>>
+[1081.84-1083.68] two
+[1083.68-1084.48] fully
+[1084.48-1084.96] in
+[1084.96-1085.28] and
+[1085.28-1087.68] hold  <<word spans 2.4s of silence>>
+[1087.68-1088.08] just
+[1088.08-1088.48] become
+[1088.48-1088.96] aware
+[1088.96-1089.28] of
+[1089.28-1089.60] this
+[1089.60-1091.36] moment.
+[1091.36-1091.68] The
+[1091.68-1092.08] energy
+[1092.08-1092.24] is
+[1092.24-1092.48] moving
+[1092.48-1092.64] all
+[1092.64-1093.44] around
+[1093.44-1093.76] your
+[1093.76-1094.40] body.
+[1094.40-1094.64] And
+[1094.64-1094.88] we'll
+[1094.88-1095.12] let
+[1095.12-1095.28] it
+[1095.28-1095.60] out
+[1095.60-1095.92] in
+[1095.92-1096.88] three,
+[1096.88-1097.84] two,
+[1097.84-1098.72] one,
+[1098.72-1099.04] let
+[1099.04-1099.36] it
+[1099.36-1101.04] out.
+[1101.04-1101.84] Relax
+[1101.84-1102.48] fully
+[1102.48-1102.72] for
+[1102.72-1102.96] this
+[1102.96-1103.28] one
+[1103.28-1103.84] minute,
+[1104.32-1104.64] second
+[1104.64-1105.12] breath
+[1105.12-1106.80] retention.
+[1106.80-1107.12] You
+[1107.12-1107.44] can
+[1107.44-1107.76] place
+[1107.76-1108.00] your
+[1108.00-1108.88] attention
+[1108.88-1109.12] in
+[1109.12-1109.36] your
+[1109.36-1109.84] heart
+[1109.84-1111.36] center.
+[1111.36-1111.68] Just
+[1111.68-1112.16] become
+[1112.16-1112.80] aware
+[1112.80-1113.12] of
+[1113.12-1113.36] your
+[1113.36-1156.88] heartbeat.  <<word spans 43.5s of silence>>
+[1156.88-1157.52] Thirty
+[1157.52-1158.24] more
+[1158.24-1162.48] seconds.  <<word spans 4.2s of silence>>
+[1162.48-1162.96] Come
+[1162.96-1163.20] back
+[1163.20-1163.52] to
+[1163.52-1163.84] this
+[1163.84-1164.72] moment.
+[1164.72-1165.12] Come
+[1165.12-1165.44] back
+[1165.44-1165.60] to
+[1165.60-1165.92] the
+[1165.92-1175.12] body.  <<word spans 9.2s of silence>>
+[1175.12-1175.92] Alright,
+[1175.92-1176.32] we're
+[1176.32-1176.96] almost
+[1176.96-1177.44] there.
+[1177.44-1178.00] Ten
+[1178.00-1178.32] more
+[1178.32-1182.32] seconds.  <<word spans 4.0s of silence>>
+[1182.32-1182.72] Take
+[1182.72-1182.88] a
+[1182.88-1183.36] big
+[1183.36-1184.32] beautiful
+[1184.32-1185.04] inhale
+[1185.04-1185.52] in
+[1185.52-1186.64] three,
+[1186.64-1187.68] two,
+[1187.68-1188.64] one,
+[1188.64-1189.28] fully
+[1189.28-1189.60] in
+[1189.60-1190.00] and
+[1190.00-1192.40] hold.  <<word spans 2.4s of silence>>
+[1192.40-1193.12] Enjoy
+[1193.12-1193.36] the
+[1193.36-1194.08] sensations
+[1194.08-1194.32] that
+[1194.32-1194.64] you
+[1194.64-1198.96] feel.  <<word spans 4.3s of silence>>
+[1198.96-1199.36] We'll
+[1199.36-1199.68] let
+[1199.68-1199.92] it
+[1199.92-1200.32] out
+[1200.32-1200.64] in
+[1200.64-1201.76] three,
+[1201.76-1202.80] two,
+[1202.80-1203.76] one,
+[1203.76-1204.16] let
+[1204.16-1204.40] it
+[1204.40-1207.12] out.  <<word spans 2.7s of silence>>
+[1207.12-1211.76] Beautiful.  <<word spans 4.6s of silence>>
+[1211.76-1212.24] Just
+[1212.24-1212.72] check
+[1212.72-1213.04] in
+[1213.04-1213.36] to
+[1213.36-1213.68] see
+[1213.68-1214.00] how
+[1214.00-1214.32] you
+[1214.32-1216.24] feel.
+[1216.24-1216.48] And
+[1216.48-1216.88] let's
+[1216.88-1217.04] get
+[1217.04-1217.44] ready
+[1217.44-1217.68] for
+[1217.68-1218.08] round
+[1218.08-1218.64] number
+[1218.64-1219.52] four
+[1219.52-1219.84] in
+[1219.84-1220.88] three,
+[1220.88-1221.84] two,
+[1221.84-1222.96] one,
+[1222.96-1223.76] out,
+[1223.76-1224.48] belly,
+[1224.48-1225.04] chest,
+[1225.04-1226.24] out.
+[1226.24-1226.72] Follow
+[1226.72-1226.88] the
+[1226.88-1227.84] rhythm,
+[1227.84-1228.24] follow
+[1228.24-1228.56] the
+[1228.56-1229.76] breath.
+[1229.76-1230.00] And
+[1230.00-1230.32] just
+[1230.32-1230.56] do
+[1230.56-1230.88] your
+[1230.88-1231.04] best
+[1231.04-1231.28] to
+[1231.28-1231.92] breathe
+[1231.92-1232.64] deeply
+[1232.64-1233.20] through
+[1233.20-1233.52] your
+[1233.52-1290.48] belly.  <<word spans 57.0s of silence>>
+[1290.48-1291.20] Alright,
+[1291.20-1291.44] you're
+[1291.44-1291.76] doing
+[1291.76-1292.16] great
+[1292.16-1293.36] everyone.
+[1293.36-1293.92] Big
+[1293.92-1294.56] powerful
+[1294.56-1295.28] inhale
+[1295.28-1295.60] and
+[1295.60-1295.84] let
+[1295.84-1296.08] it
+[1296.08-1296.48] fall
+[1296.48-1296.80] out
+[1296.80-1297.84] naturally.
+[1297.84-1298.40] Out
+[1298.40-1298.96] chest
+[1298.96-1299.68] out.
+[1299.68-1300.32] Connect
+[1300.32-1300.48] the
+[1300.48-1301.20] inhale
+[1301.20-1301.44] and
+[1301.44-1301.68] the
+[1301.68-1350.72] exhale.  <<word spans 49.0s of silence>>
+[1350.72-1351.04] All
+[1351.04-1351.28] right,
+[1351.28-1351.52] we've
+[1351.52-1351.68] been
+[1351.68-1352.16] breathing
+[1352.16-1352.32] for
+[1352.32-1352.40] a
+[1352.40-1353.04] little
+[1353.04-1353.36] over
+[1353.36-1353.68] two
+[1353.68-1354.40] minutes.
+[1354.40-1354.80] You're
+[1354.80-1355.28] doing
+[1355.28-1426.96] great.  <<word spans 71.7s of silence>>
+[1426.96-1427.28] All
+[1427.28-1427.60] right,
+[1427.60-1427.84] we
+[1427.84-1428.08] have
+[1428.08-1428.40] ten
+[1428.40-1428.72] more
+[1428.72-1437.76] breaths.  <<word spans 9.0s of silence>>
+[1437.76-1439.84] Five,  <<word spans 2.1s of silence>>
+[1439.84-1441.76] four,
+[1441.76-1443.84] three,  <<word spans 2.1s of silence>>
+[1443.84-1445.68] two,
+[1445.68-1446.32] last
+[1446.32-1446.64] one
+[1446.64-1447.20] fully
+[1447.20-1447.44] in
+[1447.44-1447.76] and
+[1447.76-1449.76] hold.  <<word spans 2.0s of silence>>
+[1449.76-1450.32] Become
+[1450.32-1450.80] aware
+[1450.80-1451.04] of
+[1451.04-1451.60] everything
+[1451.60-1451.84] that
+[1451.84-1452.16] you
+[1452.16-1457.52] feel.  <<word spans 5.4s of silence>>
+[1457.52-1458.00] Keep
+[1458.00-1458.24] on
+[1458.24-1459.04] holding,
+[1459.04-1459.68] enjoy
+[1459.68-1460.00] the
+[1460.00-1465.92] sensations.  <<word spans 5.9s of silence>>
+[1465.92-1466.32] We'll
+[1466.32-1466.56] let
+[1466.56-1466.80] it
+[1466.80-1467.04] out
+[1467.04-1467.36] in
+[1467.36-1468.24] three,
+[1468.24-1468.88] two,
+[1468.88-1469.68] one,
+[1469.68-1470.00] let
+[1470.00-1470.32] it
+[1470.32-1473.12] out.  <<word spans 2.8s of silence>>
+[1473.12-1474.00] Relax
+[1474.00-1474.32] your
+[1474.32-1475.28] body.
+[1475.28-1475.68] Come
+[1475.60-1475.92] back
+[1475.92-1476.24] to
+[1476.24-1476.56] this
+[1476.56-1477.68] moment
+[1477.68-1477.92] and
+[1477.92-1478.56] enjoy
+[1478.56-1478.80] this
+[1478.80-1479.12] time
+[1479.12-1479.36] with
+[1479.36-1480.08] yourself
+[1480.08-1480.32] for
+[1480.32-1480.48] these
+[1480.48-1480.88] next
+[1480.88-1481.20] two
+[1481.20-1529.12] minutes.  <<word spans 47.9s of silence>>
+[1529.12-1529.76] One
+[1529.76-1530.32] more
+[1530.32-1558.80] minute.  <<word spans 28.5s of silence>>
+[1558.80-1559.60] Thirty
+[1559.60-1560.08] more
+[1560.08-1576.24] seconds.  <<word spans 16.2s of silence>>
+[1576.24-1576.56] All
+[1576.56-1576.96] right,
+[1576.96-1577.36] we're
+[1577.36-1577.92] almost
+[1577.92-1578.48] there.
+[1578.48-1579.04] Ten
+[1579.04-1579.36] more
+[1579.36-1583.36] seconds.  <<word spans 4.0s of silence>>
+[1583.36-1583.84] Take
+[1583.84-1584.08] a
+[1584.08-1584.56] big
+[1584.56-1585.28] beautiful
+[1585.28-1585.92] inhale
+[1585.92-1586.16] and
+[1586.16-1586.56] breathe
+[1586.48-1587.60] Th.ree,
+[1587.60-1588.64] two,
+[1588.64-1589.44] one,
+[1589.44-1590.56] fold,
+[1590.56-1590.96] and
+[1590.96-1593.36] hold.  <<word spans 2.4s of silence>>
+[1593.36-1594.08] Enjoy
+[1594.08-1594.32] the
+[1594.32-1594.96] sensations
+[1594.96-1595.28] that
+[1595.28-1595.60] you
+[1595.60-1600.00] feel.  <<word spans 4.4s of silence>>
+[1600.00-1600.48] We'll
+[1600.48-1600.72] let
+[1600.72-1601.04] it
+[1601.04-1601.36] out
+[1601.36-1601.68] in
+[1601.68-1602.80] three,
+[1602.80-1603.84] two,
+[1603.84-1604.80] one,
+[1604.80-1605.12] let
+[1605.12-1605.36] it
+[1605.36-1608.16] out.  <<word spans 2.8s of silence>>
+[1608.16-1610.80] Beautiful.  <<word spans 2.6s of silence>>
+[1610.80-1611.12] All
+[1611.12-1613.12] right.  <<word spans 2.0s of silence>>
+[1613.12-1613.92] Round
+[1613.92-1614.40] number
+[1614.40-1615.36] five.
+[1615.36-1615.76] We're
+[1615.76-1616.08] so
+[1616.08-1616.72] close.
+[1616.72-1616.96] You
+[1616.96-1617.20] can
+[1617.20-1617.52] do
+[1617.52-1618.24] this.
+[1618.24-1618.72] We'll
+[1618.72-1619.60] begin
+[1619.60-1619.92] in
+[1619.92-1620.88] three,
+[1620.88-1621.84] two,
+[1621.84-1730.16] one.  <<word spans 108.3s of silence>>
+[1730.16-1730.48] All
+[1730.48-1730.72] right,
+[1730.72-1731.04] you're
+[1731.04-1731.36] doing
+[1731.36-1731.68] great,
+[1731.68-1732.08] we're
+[1732.08-1732.88] halfway
+[1732.88-1787.44] there.  <<word spans 54.6s of silence>>
+[1787.44-1787.76] All
+[1787.76-1788.16] right,
+[1788.16-1788.40] we
+[1788.40-1788.64] have
+[1788.64-1788.96] one
+[1788.96-1789.20] more
+[1789.20-1789.52] minute
+[1789.52-1789.76] of
+[1789.76-1790.40] breathing.
+[1790.40-1790.72] You're
+[1790.72-1791.04] doing
+[1791.04-1824.96] great.  <<word spans 33.9s of silence>>
+[1824.96-1825.28] All
+[1825.28-1825.68] right,
+[1825.68-1825.92] we
+[1825.92-1826.24] are
+[1826.24-1826.56] so
+[1826.56-1827.60] close.
+[1827.60-1828.24] Ten
+[1828.24-1828.56] more
+[1828.56-1837.84] breaths.  <<word spans 9.3s of silence>>
+[1837.84-1839.84] Five,  <<word spans 2.0s of silence>>
+[1839.84-1841.76] four,
+[1841.76-1843.84] three,  <<word spans 2.1s of silence>>
+[1843.84-1845.60] two,
+[1845.60-1846.08] last
+[1846.08-1846.56] one
+[1846.56-1847.04] fully
+[1847.04-1847.60] in,
+[1847.60-1848.32] squeeze
+[1848.32-1848.96] everything
+[1848.96-1849.92] tight,
+[1849.92-1850.56] enjoy
+[1850.56-1850.88] it.
+[1850.88-1851.28] We're
+[1851.28-1851.52] gonna
+[1851.52-1851.84] be
+[1851.84-1852.08] here
+[1852.08-1852.24] for
+[1852.24-1852.48] a
+[1852.48-1852.80] bit
+[1852.80-1860.56] longer.  <<word spans 7.8s of silence>>
+[1860.56-1861.12] Keep
+[1861.12-1861.36] on
+[1861.36-1862.16] holding,
+[1862.16-1862.56] we're
+[1862.56-1863.28] almost
+[1863.28-1865.36] there.  <<word spans 2.1s of silence>>
+[1865.36-1865.84] We'll
+[1865.84-1866.08] let
+[1866.08-1866.32] it
+[1866.32-1866.64] out
+[1866.64-1867.12] in
+[1867.12-1868.16] three,
+[1868.16-1868.96] two,
+[1868.96-1869.76] one,
+[1869.76-1870.08] let
+[1870.08-1870.40] it
+[1870.40-1871.84] out.
+[1871.84-1872.88] Relax
+[1872.88-1874.56] fully
+[1874.56-1874.80] for
+[1874.80-1875.12] this
+[1875.12-1875.44] two
+[1875.44-1875.84] minute
+[1875.84-1876.32] thirty
+[1876.32-1876.80] second
+[1876.80-1877.36] breath
+[1877.36-1958.08] retention.  <<word spans 80.7s of silence>>
+[1958.08-1958.40] All
+[1958.40-1958.80] right,
+[1958.80-1959.12] we
+[1959.12-1959.44] have
+[1959.44-1959.76] one
+[1959.76-1960.32] more
+[1960.32-1990.24] minute.  <<word spans 29.9s of silence>>
+[1990.24-1991.04] Alright,
+[1991.76-1992.08] more
+[1992.08-1993.04] seconds
+[1993.04-1993.36] you
+[1993.36-1993.68] can
+[1993.68-1994.00] do
+[1994.00-1995.76] this.
+[1995.76-1996.08] Just
+[1996.08-1996.72] become
+[1996.72-1997.04] more
+[1997.04-1997.36] and
+[1997.36-1997.68] more
+[1997.68-2000.08] relaxed.  <<word spans 2.4s of silence>>
+[2000.08-2000.72] More
+[2000.72-2001.04] and
+[2001.04-2001.60] more
+[2001.60-2001.92] into
+[2001.92-2002.08] your
+[2002.08-2008.56] body.  <<word spans 6.5s of silence>>
+[2008.56-2009.28] Alright,
+[2009.28-2009.84] ten
+[2009.84-2010.16] more
+[2010.16-2012.16] seconds.  <<word spans 2.0s of silence>>
+[2012.16-2012.64] We'll
+[2012.64-2012.88] take
+[2012.88-2013.12] a
+[2013.12-2013.60] big
+[2013.60-2014.32] beautiful
+[2014.32-2016.80] inhale.  <<word spans 2.5s of silence>>
+[2016.80-2017.84] Three,
+[2017.84-2018.88] two,
+[2018.88-2019.60] one,
+[2019.60-2020.16] fold
+[2020.16-2020.56] in
+[2020.56-2020.96] and
+[2020.96-2022.48] hold.
+[2022.48-2023.12] Yeah,
+[2023.12-2023.92] enjoy
+[2023.92-2025.60] it.
+[2025.60-2026.08] Keep
+[2026.08-2026.32] on
+[2026.32-2030.16] holding.  <<word spans 3.8s of silence>>
+[2030.16-2030.64] We'll
+[2030.64-2030.88] let
+[2030.88-2031.20] it
+[2031.20-2031.52] out
+[2031.52-2031.92] in
+[2031.92-2032.88] three,
+[2032.88-2033.84] two,
+[2033.84-2034.72] one,
+[2034.72-2035.04] let
+[2035.04-2035.36] it
+[2035.36-2037.84] out.  <<word spans 2.5s of silence>>
+[2037.84-2038.96] Alright,
+[2038.96-2039.36] you're
+[2039.36-2039.76] doing
+[2039.76-2040.24] great.
+[2040.24-2040.48] This
+[2040.48-2040.64] is
+[2040.64-2040.88] the
+[2040.88-2041.44] last
+[2041.44-2041.76] and
+[2041.76-2042.40] final
+[2042.40-2043.52] round.
+[2043.52-2043.84] Give
+[2043.84-2044.08] it
+[2044.08-2044.32] all
+[2044.32-2044.72] you
+[2044.72-2045.12] got.
+[2045.12-2045.52] You've
+[2045.52-2046.00] done
+[2046.00-2046.80] great.
+[2046.80-2047.20] We'll
+[2047.20-2047.68] begin
+[2047.68-2047.92] with
+[2047.92-2048.24] the
+[2048.24-2048.56] last
+[2048.56-2049.44] round
+[2049.44-2049.76] in
+[2049.76-2050.80] three,
+[2050.80-2051.84] two,
+[2051.84-2052.80] one,
+[2052.80-2053.52] out,
+[2053.52-2054.40] bellyadly
+[2054.40-2055.04] just
+[2055.04-2138.16] out.  <<word spans 83.1s of silence>>
+[2138.16-2138.64] You're
+[2138.56-2139.04] doing
+[2139.04-2139.44] great.
+[2139.44-2139.76] We've
+[2139.76-2140.00] been
+[2140.00-2140.56] breathing
+[2140.56-2140.80] for
+[2140.80-2140.96] about
+[2140.96-2141.20] a
+[2141.20-2141.52] minute
+[2141.52-2141.76] and
+[2141.76-2142.00] a
+[2142.00-2142.64] half.
+[2142.64-2143.20] We're
+[2143.20-2143.52] so
+[2143.52-2144.96] close
+[2144.96-2145.44] fill
+[2145.44-2145.68] up
+[2145.68-2145.76] the
+[2145.76-2146.32] belly
+[2146.32-2146.56] move
+[2146.56-2146.72] it
+[2146.72-2146.88] up
+[2146.88-2147.04] to
+[2147.04-2147.28] the
+[2147.28-2147.60] heart
+[2147.60-2147.84] and
+[2147.84-2148.08] let
+[2148.08-2148.24] it
+[2148.24-2149.68] out
+[2149.68-2150.40] belly
+[2150.40-2150.96] heart
+[2150.96-2152.16] out
+[2152.16-2153.04] beautiful
+[2153.04-2210.80] work  <<word spans 57.8s of silence>>
+[2210.80-2211.52] Alright,
+[2211.52-2211.76] we
+[2211.76-2212.08] have
+[2212.08-2212.40] one
+[2212.40-2212.72] more
+[2212.72-2215.92] minute.  <<word spans 3.2s of silence>>
+[2215.92-2216.88] In,
+[2216.88-2217.76] out,
+[2217.76-2218.48] belly,
+[2218.48-2219.12] chest,
+[2219.12-2257.04] out.  <<word spans 37.9s of silence>>
+[2257.04-2257.36] All
+[2257.36-2257.60] right,
+[2257.60-2257.84] we
+[2257.84-2258.16] have
+[2258.16-2258.48] ten
+[2258.48-2259.04] more
+[2259.04-2267.84] breaths.  <<word spans 8.8s of silence>>
+[2267.84-2269.92] Five,  <<word spans 2.1s of silence>>
+[2269.92-2271.76] four,
+[2271.76-2273.84] three,  <<word spans 2.1s of silence>>
+[2273.84-2275.68] two
+[2275.68-2276.32] last
+[2276.32-2276.64] one
+[2276.64-2277.28] fully
+[2277.28-2277.84] in
+[2277.84-2278.72] hold
+[2278.72-2279.44] squeeze
+[2279.44-2280.08] everything
+[2280.08-2282.08] tight  <<word spans 2.0s of silence>>
+[2282.08-2284.48] beautiful  <<word spans 2.4s of silence>>
+[2284.48-2285.04] place
+[2285.04-2285.28] your
+[2285.28-2285.84] attention
+[2285.84-2286.00] on
+[2286.00-2286.24] the
+[2286.24-2286.56] top
+[2286.56-2286.72] your
+[2286.72-2287.12] head
+[2287.12-2287.28] as
+[2287.28-2287.44] you
+[2287.44-2287.76] send
+[2287.76-2288.24] the
+[2288.24-2288.72] energy
+[2288.72-2288.96] up
+[2288.96-2289.28] your
+[2289.28-2294.80] spine.  <<word spans 5.5s of silence>>
+[2294.80-2295.52] Alright,
+[2295.52-2295.84] well
+[2295.84-2296.16] let
+[2296.16-2296.48] it
+[2296.48-2297.20] out
+[2297.20-2297.52] in
+[2297.52-2298.48] three,
+[2298.48-2299.28] two,
+[2299.28-2299.92] one,
+[2299.92-2300.24] let
+[2300.24-2300.56] it
+[2300.56-2305.12] out  <<word spans 4.6s of silence>>
+[2305.12-2306.48] Relax
+[2306.48-2306.72] for
+[2306.72-2307.04] this
+[2307.04-2307.52] three
+[2307.52-2308.00] minute
+[2308.00-2308.56] breath
+[2308.56-2310.64] retention.  <<word spans 2.1s of silence>>
+[2310.64-2310.96] No
+[2310.96-2311.28] need
+[2311.28-2311.60] to
+[2311.60-2311.84] do
+[2311.84-2312.64] anything,
+[2312.64-2312.88] no
+[2312.88-2313.12] need
+[2313.12-2313.28] to
+[2313.28-2313.52] think
+[2313.52-2313.76] about
+[2313.76-2315.36] anything,
+[2315.36-2315.92] just
+[2315.92-2316.40] pure
+[2316.40-2317.44] awareness
+[2317.44-2317.76] of
+[2317.76-2318.40] this
+[2318.40-2319.36] moment
+[2319.36-2319.68] and
+[2319.68-2320.00] of
+[2320.00-2320.32] your
+[2320.32-2360.32] body.  <<word spans 40.0s of silence>>
+[2360.32-2360.96] Two
+[2360.96-2361.52] more
+[2361.52-2419.76] minutes.  <<word spans 58.2s of silence>>
+[2419.76-2420.40] One
+[2420.40-2421.04] more
+[2421.04-2427.60] minute.  <<word spans 6.6s of silence>>
+[2427.60-2428.16] Just
+[2428.16-2428.48] come
+[2428.48-2429.52] back.
+[2429.52-2429.92] Come
+[2429.92-2430.08] back
+[2430.08-2430.24] to
+[2430.24-2430.48] your
+[2430.48-2432.88] body.  <<word spans 2.4s of silence>>
+[2432.88-2433.28] Come
+[2433.28-2433.44] back
+[2433.44-2433.68] to
+[2433.68-2433.84] this
+[2433.84-2434.56] beautiful
+[2434.56-2435.12] present
+[2435.12-2453.52] moment.  <<word spans 18.4s of silence>>
+[2453.52-2454.40] Thirty
+[2454.40-2454.88] more
+[2454.88-2468.64] seconds.  <<word spans 13.8s of silence>>
+[2468.64-2468.80] All
+[2468.80-2469.36] rightht,
+[2469.36-2470.00] ten
+[2470.00-2470.56] more
+[2470.56-2474.16] seconds.  <<word spans 3.6s of silence>>
+[2474.16-2474.56] Take
+[2474.56-2474.80] a
+[2474.80-2475.20] big
+[2475.20-2476.56] inhale
+[2476.56-2477.12] in
+[2477.12-2478.24] three,
+[2478.24-2479.20] two,
+[2479.20-2480.00] one,
+[2480.00-2480.48] full
+[2480.48-2481.04] in
+[2481.04-2481.36] and
+[2481.36-2482.96] hold.
+[2482.96-2483.76] Squeeze
+[2483.76-2484.32] everything
+[2484.32-2485.04] tight.
+[2485.04-2485.52] Send
+[2485.52-2485.76] the
+[2485.76-2486.32] energy
+[2486.32-2486.88] up
+[2486.88-2487.20] and
+[2487.20-2488.08] enjoy
+[2488.08-2491.68] it.  <<word spans 3.6s of silence>>
+[2491.68-2492.24] Keep
+[2492.24-2492.48] on
+[2492.48-2500.80] holding.  <<word spans 8.3s of silence>>
+[2500.80-2501.12] All
+[2501.12-2501.60] right,
+[2501.60-2501.92] we'll
+[2501.92-2502.16] let
+[2502.16-2502.40] it
+[2502.40-2502.56] out
+[2502.56-2502.96] at
+[2502.96-2503.76] three,
+[2503.76-2504.56] two,
+[2504.56-2505.28] one,
+[2505.28-2505.68] let
+[2505.68-2505.92] it
+[2505.92-2509.20] out.  <<word spans 3.3s of silence>>
+[2509.20-2511.20] Relax.  <<word spans 2.0s of silence>>
+[2511.20-2511.68] Let
+[2511.68-2512.00] your
+[2512.00-2512.80] breathing
+[2512.80-2513.28] return
+[2513.28-2513.52] to
+[2513.52-2513.76] its
+[2513.76-2514.08] normal
+[2514.08-2515.52] rhythm.
+[2515.52-2515.92] Its
+[2515.92-2516.48] normal
+[2516.48-2520.40] pace.  <<word spans 3.9s of silence>>
+[2520.40-2520.64] And
+[2520.64-2520.96] just
+[2520.96-2521.36] continue
+[2521.36-2521.60] to
+[2521.60-2522.24] look
+[2522.24-2524.88] within  <<word spans 2.6s of silence>>
+[2524.88-2525.20] as
+[2525.20-2525.36] you
+[2525.36-2525.84] enjoy
+[2525.84-2526.08] these
+[2526.08-2526.40] next
+[2526.40-2526.72] few
+[2526.72-2527.04] minutes
+[2527.04-2527.36] of
+[2527.36-2527.68] this
+[2527.68-2529.84] music.  <<word spans 2.2s of silence>>
+[2529.84-2530.40] Much
+[2530.40-2530.72] love
+[2530.72-2530.96] to
+[2530.96-2531.20] all
+[2531.20-2531.52] of
+[2531.52-2532.16] you.
+[2532.16-2533.12] Peace.
+
+Now produce the JSON object. Do not include any text outside the object.
+
+─── stdout (0 bytes) ───
+
+
+─── stderr (47 bytes) ───
+[0m
+> search/deepeye · deepseek-v4-flash
+[0m
+
